@@ -51,6 +51,7 @@ void Legged::reset(const Pose2d &initialPose) {
 }
 
 void Legged::controllerPeriodic() {
+    const uint64_t cycle = m_cycle++;
     uint64_t cp_start = mercury::get_monotonic_ns();
     uint64_t now_ns = cp_start;
 
@@ -190,6 +191,20 @@ void Legged::controllerPeriodic() {
         stageData.sequence = shm->composed_sequence.load(std::memory_order_relaxed) + 1;
         staging->publish(stageData);
     }
+
+    // 1 Hz per-motor feedback loss metrics
+    if (cycle % 400 == 0) {
+        const char* legName = (baseId == 1) ? "Left" : "Right";
+        for (size_t i = 0; i < motors.size(); i++) {
+            uint64_t sent = motors[i]->getCommandsSent();
+            uint64_t recv = motors[i]->getFeedbacksReceived();
+            uint64_t missing = sent - recv;
+            SPDLOG_INFO("[motor_stats] {} id={} sent={} recv={} missing={} responsive={}",
+                        legName, motors[i]->getSendId(), sent, recv, missing,
+                        m_motorResponsive[i] ? 1 : 0);
+        }
+    }
+
     SPDLOG_DEBUG("[timing] {} controllerPeriodic duration_us={} interval_us={}",
                  getName(),
                  m_lastControllerStartNs != 0

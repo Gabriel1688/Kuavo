@@ -236,6 +236,7 @@ void Motor::callback(const uint8_t *msg, size_t size) {
                 m_paramCache->store_reflected_rotor_inertia(idx, paramResult.value);
             }
         }
+        m_feedbacksReceived.fetch_add(1, std::memory_order_relaxed);
         return;
     }
 
@@ -243,6 +244,7 @@ void Motor::callback(const uint8_t *msg, size_t size) {
     if (stateResult.valid) {
         updateState(stateResult.state, stateResult.position, stateResult.velocity,
                     stateResult.torque, stateResult.t_mos, stateResult.t_rotor);
+        m_feedbacksReceived.fetch_add(1, std::memory_order_relaxed);
         return;
     }
 
@@ -250,6 +252,7 @@ void Motor::callback(const uint8_t *msg, size_t size) {
 }
 
 void Motor::sendMessage(dataframe_t &dataFrame, int len, int command_id, bool reply) {
+    m_commandsSent.fetch_add(1, std::memory_order_relaxed);
     m_canHandle->writePacket(dataFrame.data, 8, command_id, reply);
 }
 

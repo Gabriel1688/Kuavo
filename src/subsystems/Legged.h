@@ -257,6 +257,7 @@ private:
     std::chrono::steady_clock::time_point m_lastCheckTime{};
     std::vector<bool> m_motorResponsive;
     uint64_t m_paramQueryCycle = 0;  // Round-robin counter for parameter queries
+    uint64_t m_cycle = 0;            // controllerPeriodic cycle counter (400 Hz)
 
     // Cross-process shared memory pointers (owned by Robot, not by Legged).
     // Atomic so the RT thread's snapshot in controllerPeriodic() sees the
