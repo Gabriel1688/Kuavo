@@ -461,12 +461,14 @@ private:
             case CommandType::ENABLE:
                 motor.status = MotorStatus::ENABLED;
                 cmdLog << ", ENABLED";
+                SPDLOG_INFO("{}", cmdLog.str());
                 break;
 
             case CommandType::DISABLE:
                 motor.status = MotorStatus::DISABLED;
                 motor.targetPos = motor.targetVel = motor.targetTorque = 0;
                 cmdLog << ", DISABLED";
+                SPDLOG_INFO("{}", cmdLog.str());
                 break;
 
             case CommandType::SAVE_ZERO:
@@ -514,7 +516,7 @@ private:
                 return;
         }
 
-        SPDLOG_INFO("{}", cmdLog.str());
+        //SPDLOG_INFO("{}", cmdLog.str());
 
         // Send motor feedback frame [2]
         sendFeedback(motor);
