@@ -39,6 +39,11 @@ Legged::Legged(int baseId,
         motor->enableMotor();
     }
     usleep(200);
+
+    // Pin this leg's RT thread to the correct CPU before it starts work.
+    setThreadRole(baseId == 1 ? ThreadPolicy::Role::LeftLeg : ThreadPolicy::Role::RightLeg);
+    applyThreadAffinity();
+
     // Signal that the derived class is fully constructed and
     // controllerPeriodic() is safe to call from the RT thread.
     markReady();

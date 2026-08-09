@@ -9,6 +9,7 @@
 
 #include "Composer.h"
 
+#include "common/ThreadPolicy.h"
 #include <cerrno>
 #include <cstring>
 #include <sched.h>
@@ -88,6 +89,16 @@ void Composer::start() {
     } else {
         SPDLOG_INFO("Composer: SCHED_FIFO priority {}, 400 Hz, {}KiB stack",
                     SCHED_PRIORITY, STACK_SIZE / 1024);
+    }
+
+    // Pin Composer to the housekeeping core.
+    constexpr ThreadPolicy::Role role = ThreadPolicy::Role::Composer;
+    constexpr int cpu = ThreadPolicy::cpuFor(role);
+    if (!ThreadPolicy::pinThread(thread_id_, role)) {
+        SPDLOG_WARN("Composer: failed to pin thread to CPU {}: {}",
+                    cpu, strerror(errno));
+    } else {
+        SPDLOG_INFO("Composer: pinned to CPU {}", cpu);
     }
 }
 

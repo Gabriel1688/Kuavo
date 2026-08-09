@@ -1,5 +1,6 @@
 #include "UdpServer.h"
 #include "common/Config.h"
+#include "common/ThreadPolicy.h"
 #include "spdlog/fmt/ranges.h"
 #include "spdlog/spdlog.h"
 #include "utility/Utility.h"
@@ -80,6 +81,18 @@ void UdpServer::start() {
                             m_serverId, strerror(ret));
             } else {
                 SPDLOG_INFO("UdpServer[{}]: SCHED_FIFO priority 88", m_serverId);
+            }
+
+            // Pin this UdpServer instance to the leg's real-time core.
+            ThreadPolicy::Role role = (m_serverId == 0)
+                ? ThreadPolicy::Role::UdpServerLeft
+                : ThreadPolicy::Role::UdpServerRight;
+            int cpu = ThreadPolicy::cpuFor(role);
+            if (!ThreadPolicy::pinThread(m_threadId, role)) {
+                SPDLOG_WARN("UdpServer[{}]: failed to pin thread to CPU {}: {}",
+                            m_serverId, cpu, strerror(errno));
+            } else {
+                SPDLOG_INFO("UdpServer[{}]: pinned to CPU {}", m_serverId, cpu);
             }
         }
     }

@@ -1,5 +1,6 @@
 #include "ImuReader.h"
 #include "common/Config.h"
+#include "common/ThreadPolicy.h"
 #include "spdlog/spdlog.h"
 
 #include <arpa/inet.h>
@@ -65,6 +66,16 @@ void ImuReader::start() {
                         strerror(ret));
         } else {
             SPDLOG_INFO("ImuReader: SCHED_FIFO priority 80");
+        }
+
+        // Pin IMU reader to the housekeeping core with the other low-rate threads.
+        constexpr ThreadPolicy::Role role = ThreadPolicy::Role::ImuReader;
+        constexpr int cpu = ThreadPolicy::cpuFor(role);
+        if (!ThreadPolicy::pinThread(m_threadId, role)) {
+            SPDLOG_WARN("ImuReader: failed to pin thread to CPU {}: {}",
+                        cpu, strerror(errno));
+        } else {
+            SPDLOG_INFO("ImuReader: pinned to CPU {}", cpu);
         }
     }
 }

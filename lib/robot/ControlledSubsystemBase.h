@@ -3,6 +3,7 @@
 
 #include "SubsystemBase.h"
 #include "common/FdEvent.h"
+#include "common/ThreadPolicy.h"
 #include "message.h"
 #include "spdlog/spdlog.h"
 #include <array>
@@ -87,6 +88,29 @@ public:
     }
 
     /**
+     * Store the ThreadPolicy role for this subsystem's RT thread.
+     * Should be called by derived class constructors before markReady().
+     */
+    void setThreadRole(ThreadPolicy::Role role) {
+        m_threadRole = role;
+    }
+
+    /**
+     * Apply the stored ThreadPolicy role to the RT thread.
+     * Called by derived class constructors and by startThread().
+     */
+    void applyThreadAffinity() {
+        if (!m_entryThreadRunning) return;
+        int cpu = ThreadPolicy::cpuFor(m_threadRole);
+        if (!ThreadPolicy::pinThread(thread_id, m_threadRole)) {
+            SPDLOG_WARN("[{}]: failed to pin RT thread to CPU {}: {}",
+                        getName(), cpu, strerror(errno));
+        } else {
+            SPDLOG_INFO("[{}]: RT thread pinned to CPU {}", getName(), cpu);
+        }
+    }
+
+    /**
      * Move constructor.
      */
     ControlledSubsystemBase(ControlledSubsystemBase &&) = default;
@@ -136,6 +160,8 @@ public:
         if (m_entryThreadRunning.load(std::memory_order_acquire)) {
             // Set thread name for debugging
             setThreadName();
+            // Apply CPU affinity for this subsystem's role
+            applyThreadAffinity();
 
             struct sched_param param{};
             param.sched_priority = 90;
@@ -336,6 +362,7 @@ private:
     std::atomic<bool> m_entryThreadRunning{false};
     std::atomic<bool> m_pauseRequested{false};
     std::atomic<bool> m_inControllerPeriodic{false};
+    ThreadPolicy::Role m_threadRole{ThreadPolicy::Role::Main};
     pthread_t thread_id;
     Fifo<std::function<void()>> send_queue_;
 };

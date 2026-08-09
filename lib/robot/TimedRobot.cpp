@@ -1,4 +1,5 @@
 #include "TimedRobot.h"
+#include "common/ThreadPolicy.h"
 #include <pthread.h>
 #include <sched.h>
 #include <cerrno>
@@ -19,6 +20,16 @@ void TimedRobot::startCompetition() {
         SPDLOG_WARN("Main Loop: failed to set SCHED_FIFO/75: {}", strerror(ret));
     } else {
         SPDLOG_INFO("Main Loop: SCHED_FIFO priority 75");
+    }
+
+    // Pin main loop to housekeeping core.
+    constexpr ThreadPolicy::Role role = ThreadPolicy::Role::Main;
+    constexpr int cpu = ThreadPolicy::cpuFor(role);
+    if (!ThreadPolicy::pinCurrentThread(role)) {
+        SPDLOG_WARN("Main Loop: failed to pin thread to CPU {}: {}",
+                    cpu, strerror(errno));
+    } else {
+        SPDLOG_INFO("Main Loop: pinned to CPU {}", cpu);
     }
 
     // Loop forever, calling the appropriate mode-dependent function

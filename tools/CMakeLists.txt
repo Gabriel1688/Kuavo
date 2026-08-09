@@ -56,6 +56,12 @@ target_link_libraries(
         rt
 )
 
+target_include_directories(
+        mercury_controller
+        PRIVATE
+        ${PROJECT_SOURCE_DIR}/lib
+)
+
 add_executable(
         test_actuator_logger
         test_actuator_logger.cpp
@@ -95,6 +101,12 @@ target_link_libraries(
         PRIVATE
         pthread
         rt
+)
+
+target_include_directories(
+        test_scheduling
+        PRIVATE
+        ${PROJECT_SOURCE_DIR}/lib
 )
 
 add_executable(

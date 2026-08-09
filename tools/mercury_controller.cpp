@@ -19,12 +19,15 @@
  */
 
 #include "../include/mercury_shm.h"
+#include "common/ThreadPolicy.h"
 
 #include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <pthread.h>
+#include <sched.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <thread>
@@ -116,6 +119,27 @@ public:
             : UINT64_MAX;
         uint64_t iteration = 0;
         uint64_t missed_deadlines = 0;
+
+        // Elevate controller thread to real-time and pin to its dedicated core.
+        {
+            struct sched_param param{};
+            param.sched_priority = 85;
+            int ret = pthread_setschedparam(pthread_self(), SCHED_FIFO, &param);
+            if (ret != 0) {
+                printf("  [WARN] Failed to set SCHED_FIFO/85: %s\n", strerror(ret));
+            } else {
+                printf("  Mercury controller: SCHED_FIFO priority 85\n");
+            }
+
+            constexpr ThreadPolicy::Role role = ThreadPolicy::Role::MercuryController;
+            constexpr int cpu = ThreadPolicy::cpuFor(role);
+            if (!ThreadPolicy::pinCurrentThread(role)) {
+                printf("  [WARN] Failed to pin Mercury controller to CPU %d: %s\n",
+                       cpu, strerror(errno));
+            } else {
+                printf("  Mercury controller: pinned to CPU %d\n", cpu);
+            }
+        }
 
         // Per-source staleness counters
         uint64_t last_imu_seq = 0, last_grpA_seq = 0, last_grpB_seq = 0;
@@ -349,6 +373,9 @@ private:
 };
 
 int main(int argc, char* argv[]) {
+    // The Mercury controller's hardcoded affinity mapping requires 4 cores.
+    ThreadPolicy::requireMinimumCores(4);
+
     uint32_t freq = 200;
     double duration = 0.0;
     uint32_t joints = NUM_ACT_JOINT;

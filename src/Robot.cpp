@@ -1,4 +1,5 @@
 #include "Robot.h"
+#include "common/ThreadPolicy.h"
 #include "message.h"
 #include "motor/Motor.h"
 #include "motor/UdpServer.h"
@@ -420,6 +421,10 @@ static void handle_sigterm(int) {
 }
 
 int main() {
+    // Abort early if the target does not have enough cores for the
+    // hardcoded real-time affinity mapping.
+    ThreadPolicy::requireMinimumCores(4);
+
     // Set main thread name for debugging
     pthread_setname_np(pthread_self(), "main");
     

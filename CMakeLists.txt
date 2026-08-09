@@ -8,6 +8,9 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# GNU extensions are required for pthread_setaffinity_np, CPU_SET, etc.
+add_compile_definitions(_GNU_SOURCE)
+
 option(ENABLE_ASAN "Build with AddressSanitizer for leak detection" OFF)
 if(ENABLE_ASAN)
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=address -fno-omit-frame-pointer -g")

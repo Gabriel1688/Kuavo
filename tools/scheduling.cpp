@@ -31,6 +31,8 @@
 #include <thread>
 #include <vector>
 
+#include "common/ThreadPolicy.h"
+
 // ============================================================
 // Timing utilities
 // ============================================================
@@ -215,6 +217,41 @@ static const ThreadConfig THREAD_CONFIGS[] = {
 };
 
 // ============================================================
+// CPU affinity helpers
+// ============================================================
+
+static ThreadPolicy::Role role_for_thread(int thread_idx) {
+    switch (thread_idx) {
+    case 0: return ThreadPolicy::Role::Main;
+    case 1: return ThreadPolicy::Role::LeftLeg;
+    case 2: return ThreadPolicy::Role::RightLeg;
+    case 3: return ThreadPolicy::Role::ImuReader;
+    case 4: return ThreadPolicy::Role::Composer;
+    case 5: return ThreadPolicy::Role::Logger;
+    default: return ThreadPolicy::Role::Main;
+    }
+}
+
+static bool apply_affinity(int thread_idx, const char* name) {
+    ThreadPolicy::Role role = role_for_thread(thread_idx);
+    int expected_cpu = ThreadPolicy::cpuFor(role);
+    if (!ThreadPolicy::pinCurrentThread(role)) {
+        printf("  WARNING: Failed to pin %s to CPU %d: %s\n",
+               name, expected_cpu, strerror(errno));
+        return false;
+    }
+    // Verify the thread is actually running on the intended CPU.
+    int actual_cpu = sched_getcpu();
+    if (actual_cpu != expected_cpu) {
+        printf("  WARNING: %s expected CPU %d but running on CPU %d\n",
+               name, expected_cpu, actual_cpu);
+        return false;
+    }
+    printf("  %s pinned to CPU %d\n", name, expected_cpu);
+    return true;
+}
+
+// ============================================================
 // Per-thread timing results
 // ============================================================
 
@@ -288,6 +325,7 @@ static void leg_thread_fn(int thread_idx, int group_offset,
 
     result.sched_ok = apply_scheduling(cfg.sched_policy, cfg.priority,
                                        cfg.stack_size, cfg.name);
+    apply_affinity(thread_idx, cfg.name);
 
     uint64_t next_wakeup = get_monotonic_ns();
     uint64_t prev_cycle_start = next_wakeup;
@@ -368,6 +406,7 @@ static void imu_thread_fn() {
 
     result.sched_ok = apply_scheduling(cfg.sched_policy, cfg.priority,
                                        cfg.stack_size, cfg.name);
+    apply_affinity(thread_idx, cfg.name);
 
     uint64_t next_wakeup = get_monotonic_ns();
     uint64_t prev_cycle_start = next_wakeup;
@@ -452,6 +491,7 @@ static void composer_thread_fn() {
 
     result.sched_ok = apply_scheduling(cfg.sched_policy, cfg.priority,
                                        cfg.stack_size, cfg.name);
+    apply_affinity(thread_idx, cfg.name);
 
     uint64_t next_wakeup = get_monotonic_ns();
     uint64_t prev_cycle_start = next_wakeup;
@@ -571,6 +611,7 @@ static void main_loop_thread_fn() {
 
     result.sched_ok = apply_scheduling(cfg.sched_policy, cfg.priority,
                                        cfg.stack_size, cfg.name);
+    apply_affinity(thread_idx, cfg.name);
 
     uint64_t next_wakeup = get_monotonic_ns();
     uint64_t prev_cycle_start = next_wakeup;
@@ -647,6 +688,7 @@ static void logger_thread_fn() {
 
     // Set nice +10
     nice(10);
+    apply_affinity(thread_idx, THREAD_CONFIGS[thread_idx].name);
 
     uint64_t seq = 0;
     while (g_running && !g_emergency_stop.load(std::memory_order_acquire)) {

@@ -1,6 +1,7 @@
 #include "MqttClient.h"
 #include "Wrapper.h"
 #include "common/Config.h"
+#include "common/ThreadPolicy.h"
 #include "spdlog/cfg/env.h"
 #include "spdlog/fmt/ranges.h"
 #include "spdlog/spdlog.h"
@@ -89,6 +90,16 @@ void MqttClient::start() {
                         strerror(ret));
         } else {
             SPDLOG_INFO("MQTT Logger: SCHED_OTHER priority 0");
+        }
+
+        // Pin MQTT client to housekeeping core.
+        constexpr ThreadPolicy::Role role = ThreadPolicy::Role::MqttClient;
+        constexpr int cpu = ThreadPolicy::cpuFor(role);
+        if (!ThreadPolicy::pinThread(m_thrId, role)) {
+            SPDLOG_WARN("MQTT Logger: failed to pin thread to CPU {}: {}",
+                        cpu, strerror(errno));
+        } else {
+            SPDLOG_INFO("MQTT Logger: pinned to CPU {}", cpu);
         }
     }
 }

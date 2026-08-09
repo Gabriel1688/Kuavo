@@ -1,7 +1,9 @@
 #include "logger/Logger.h"
+#include "common/ThreadPolicy.h"
 #include "spdlog/spdlog.h"
 #include <cstring>
 #include <ctime>
+#include <sys/resource.h>
 #include <unistd.h>
 
 namespace mercury {
@@ -39,7 +41,17 @@ void Logger::start() {
     } else {
         // Set thread name for debugging
         pthread_setname_np(thread_id_, "mqtt-logger");
-        
+
+        // Pin logger to housekeeping core.
+        constexpr ThreadPolicy::Role role = ThreadPolicy::Role::Logger;
+        constexpr int cpu = ThreadPolicy::cpuFor(role);
+        if (!ThreadPolicy::pinThread(thread_id_, role)) {
+            SPDLOG_WARN("MQTT Logger: failed to pin thread to CPU {}: {}",
+                        cpu, strerror(errno));
+        } else {
+            SPDLOG_INFO("MQTT Logger: pinned to CPU {}", cpu);
+        }
+
         SPDLOG_INFO("MQTT Logger thread started");
     }
     pthread_attr_destroy(&attr);
@@ -62,6 +74,13 @@ void* Logger::threadEntry(void* arg) {
 }
 
 void Logger::run() {
+    // Logger is best-effort; yield to real-time threads on the same core.
+    if (setpriority(PRIO_PROCESS, 0, 10) != 0) {
+        SPDLOG_WARN("MQTT Logger: failed to set nice +10: {}", strerror(errno));
+    } else {
+        SPDLOG_INFO("MQTT Logger: nice +10 applied");
+    }
+
     while (running_.load(std::memory_order_acquire)) {
         // Connect-delay guard
         if (!push_enabled_) {
