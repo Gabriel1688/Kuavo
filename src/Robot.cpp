@@ -151,14 +151,15 @@ void Robot::robotInit() {
         rightLeg.message(makeSubsystemMessage(MSG_ENABLE_SUBSYSTEM), noop);
     });
 
-    // Back (7) + Start (8) -> emergency stop: set SHM flag and disable both legs
+    // Back (7) + Start (8) -> operator emergency stop: latch locally and
+    // disable both legs. The SHM emergency_stop flag is written once per cycle
+    // by robotPeriodic() so operator and recoverable faults can be managed
+    // separately.
     BooleanEvent back{&m_loop, [&joystick = m_joystick] { return joystick.getRawButton(7); }};
     BooleanEvent start{&m_loop, [&joystick = m_joystick] { return joystick.getRawButton(8); }};
     auto emergency = back && [&start] { return start.getAsBoolean(); };
     emergency.rising().ifHigh([this, noop] {
-        if (m_shm) {
-            m_shm->emergency_stop.store(true, std::memory_order_release);
-        }
+        m_operatorEmergencyStop.store(true, std::memory_order_release);
         leftLeg.message(makeSubsystemMessage(MSG_EMERGENCY_STOP), noop);
         rightLeg.message(makeSubsystemMessage(MSG_EMERGENCY_STOP), noop);
         SPDLOG_ERROR("EMERGENCY STOP activated by operator");
@@ -230,8 +231,7 @@ void Robot::robotPeriodic() {
             }
             m_imu_stale_counter++;
             if (m_imu_stale_counter > 20) {  // 200ms at 100Hz
-                SPDLOG_ERROR("IMU critically stale (>200ms) — emergency stop");
-                m_shm->emergency_stop.store(true, std::memory_order_release);
+                SPDLOG_ERROR("IMU critically stale (>200ms)");
             }
         } else {
             m_imu_stale_counter = 0;
@@ -247,40 +247,56 @@ void Robot::robotPeriodic() {
             rightLeg.setEnable(false);
         }
 
-        // When fresh commands resume after a transient stale event, clear the
-        // emergency_stop flag so the controller can keep writing (the leg
-        // subsystems remain gated by their own enable/disable state).
+        // Evaluate controller command freshness.  A missing or stale command
+        // is treated as a recoverable fault below; fresh commands let the
+        // emergency_stop flag clear automatically.
         bool command_fresh = false;
+        bool command_stale = false;
         uint32_t crb = m_shm->cmd_write_idx.load(std::memory_order_acquire);
         if (crb <= 1) {
             uint64_t cmd_ts = m_shm->cmd_buffers[crb].timestamp_ns;
             if (cmd_ts > 0) {
                 uint64_t now_ns = mercury::get_monotonic_ns();
                 if (cmd_ts > now_ns || (now_ns - cmd_ts) > mercury::HEARTBEAT_STALE_NS) {
-                    SPDLOG_ERROR("Mercury Controller commands stale (>100ms) — emergency stop");
-                    m_shm->emergency_stop.store(true, std::memory_order_release);
+                    SPDLOG_ERROR("Mercury Controller commands stale (>100ms)");
+                    command_stale = true;
                 } else {
                     command_fresh = true;
                 }
             }
         }
-        // Auto-clear the emergency stop once the controller is writing fresh
-        // commands again, provided no other safety fault is currently active.
-        // controller_emergency_stop is intentionally left untouched; the
-        // controller itself must clear that flag.  IMU critical staleness is
-        // also checked to avoid racing with the IMU watchdog.
-        if (command_fresh &&
-            m_shm->emergency_stop.load(std::memory_order_acquire) &&
-            m_imu_stale_counter <= 20 &&
-            !m_shm->controller_emergency_stop.load(std::memory_order_acquire)) {
-            SPDLOG_INFO("Mercury Controller commands fresh — clearing emergency stop");
-            m_shm->emergency_stop.store(false, std::memory_order_release);
-        }
 
-        // Controller-initiated emergency stop propagation
+        // Compute the desired emergency_stop state from all safety sources.
+        // Operator stop is latched locally and is never auto-cleared.
+        // Recoverable faults (IMU critical, controller emergency, stale command)
+        // are OR'd here and naturally clear once they resolve and fresh
+        // commands are available.
+        bool want_emergency_stop = false;
+        if (m_operatorEmergencyStop.load(std::memory_order_acquire)) {
+            want_emergency_stop = true;
+        }
+        if (m_imu_stale_counter > 20) {
+            want_emergency_stop = true;
+        }
         if (m_shm->controller_emergency_stop.load(std::memory_order_acquire)) {
             SPDLOG_ERROR("Controller-initiated emergency stop");
-            m_shm->emergency_stop.store(true, std::memory_order_release);
+            want_emergency_stop = true;
+        }
+        if (command_stale) {
+            want_emergency_stop = true;
+        }
+
+        // Write the final flag once per cycle.  This is the auto-clear path:
+        // when the recoverable fault goes away and fresh controller commands
+        // resume, emergency_stop becomes false.  Operator stop remains true
+        // because m_operatorEmergencyStop is latched.
+        bool was_emergency_stop = m_shm->emergency_stop.load(std::memory_order_acquire);
+        m_shm->emergency_stop.store(want_emergency_stop, std::memory_order_release);
+
+        if (!was_emergency_stop && want_emergency_stop) {
+            SPDLOG_ERROR("emergency_stop asserted");
+        } else if (was_emergency_stop && !want_emergency_stop && command_fresh) {
+            SPDLOG_INFO("Fresh commands resumed — emergency_stop cleared");
         }
     }
 

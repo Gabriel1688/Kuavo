@@ -18,6 +18,7 @@
 #include "spdlog/fmt/ostr.h"
 #include "spdlog/spdlog.h"
 #include <assert.h>
+#include <atomic>
 #include <chrono>
 #include <fcntl.h>
 #include <iostream>
@@ -93,6 +94,7 @@ private:
     // Supervisory loop state
     uint64_t m_cycle = 0;
     uint32_t m_imu_stale_counter = 0;
+    std::atomic<bool> m_operatorEmergencyStop{false};
 
     // Timing state
     MqttClient* m_mqtt = nullptr;
