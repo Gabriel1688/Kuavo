@@ -246,8 +246,10 @@ void Robot::robotPeriodic() {
             rightLeg.setEnable(false);
         }
 
-        // Mercury Controller liveness: check command timestamp staleness.
-        // Skip if controller has never connected (timestamp_ns == 0).
+        // When fresh commands resume after a transient stale event, clear the
+        // emergency_stop flag so the controller can keep writing (the leg
+        // subsystems remain gated by their own enable/disable state).
+        bool command_fresh = false;
         uint32_t crb = m_shm->cmd_write_idx.load(std::memory_order_acquire);
         if (crb <= 1) {
             uint64_t cmd_ts = m_shm->cmd_buffers[crb].timestamp_ns;
@@ -256,8 +258,22 @@ void Robot::robotPeriodic() {
                 if (cmd_ts > now_ns || (now_ns - cmd_ts) > mercury::HEARTBEAT_STALE_NS) {
                     SPDLOG_ERROR("Mercury Controller commands stale (>100ms) — emergency stop");
                     m_shm->emergency_stop.store(true, std::memory_order_release);
+                } else {
+                    command_fresh = true;
                 }
             }
+        }
+        // Auto-clear the emergency stop once the controller is writing fresh
+        // commands again, provided no other safety fault is currently active.
+        // controller_emergency_stop is intentionally left untouched; the
+        // controller itself must clear that flag.  IMU critical staleness is
+        // also checked to avoid racing with the IMU watchdog.
+        if (command_fresh &&
+            m_shm->emergency_stop.load(std::memory_order_acquire) &&
+            m_imu_stale_counter <= 20 &&
+            !m_shm->controller_emergency_stop.load(std::memory_order_acquire)) {
+            SPDLOG_INFO("Mercury Controller commands fresh — clearing emergency stop");
+            m_shm->emergency_stop.store(false, std::memory_order_release);
         }
 
         // Controller-initiated emergency stop propagation
