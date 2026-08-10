@@ -1,0 +1,10 @@
+enable 1
+mit 1 q=0.1 v=0 t=0 kp=50 kd=1
+posvel 1 q=0.2 v=0.5
+vel 1 v=-0.1
+get 1 7
+write 1 7 2
+get 1 7
+posforce 1 q=0.15 vlim=1.0 ilim=2.0
+disable 1
+report

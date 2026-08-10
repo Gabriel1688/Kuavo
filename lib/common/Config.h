@@ -101,6 +101,7 @@ public:
 
     const Mqtt &mqtt() const { return m_mqtt; }
     const Udp &udp() const { return m_udp; }
+    Udp &udp() { return m_udp; }
     const Imu &imu() const { return m_imu; }
     const Motor &motor() const { return m_motor; }
     const Logger &logger() const { return m_logger; }

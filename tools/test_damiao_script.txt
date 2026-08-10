@@ -1,0 +1,9 @@
+# Basic functional test against DamiaoSimulator
+enable 1
+status 1
+mit 1 q=0.1 v=0 t=0 kp=50 kd=1
+status 1
+get 1 7
+disable 1
+status 1
+report

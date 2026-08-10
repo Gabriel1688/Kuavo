@@ -20,6 +20,24 @@ target_link_libraries(
         framework
 )
 add_executable(
+        DamiaoMotorTest
+        DamiaoMotorTest.cpp
+)
+
+target_include_directories(
+        DamiaoMotorTest
+        PRIVATE
+        ${PROJECT_SOURCE_DIR}/lib
+        ${PROJECT_SOURCE_DIR}/include
+)
+
+target_link_libraries(
+        DamiaoMotorTest
+        PRIVATE
+        framework
+)
+
+add_executable(
         PackageGenerator
         PackageGenerator.cpp
 )
