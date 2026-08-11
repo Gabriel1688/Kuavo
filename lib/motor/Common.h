@@ -17,13 +17,6 @@ enum class MotorType : uint8_t {
     COUNT = 2
 };
 
-enum class ControlMode : uint8_t {
-    MIT = 1,
-    POS_VEL = 2,
-    VEL = 3,
-    TORQUE_POS = 4
-};
-
 enum class RID : uint8_t {
     UV_Value = 0,
     KT_Value = 1,
@@ -72,16 +65,6 @@ enum class RID : uint8_t {
     xout = 81,
     COUNT = 82
 };
-
-typedef struct {
-    uint8_t mode;
-    float pos_set;
-    float vel_set;
-    float tor_set;
-    float cur_set;
-    float kp_set;
-    float kd_set;
-} motor_ctrl_t;
 
 // Limit parameters structure for different motor types
 struct LimitParam {

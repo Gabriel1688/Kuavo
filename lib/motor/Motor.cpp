@@ -3,6 +3,7 @@
 #include "common/Config.h"
 #include "composer/MotorParamCache.h"
 #include "spdlog/spdlog.h"
+#include <array>
 #include <stdexcept>
 #include <string>
 #include <utility/Utility.h>
@@ -40,7 +41,7 @@ double Motor::getParam(int RID) const {
     return (it != m_paramDict.end()) ? it->second : -1;
 }
 
-void Motor::setTempParam(int RID, int val) {
+void Motor::setTempParam(int RID, double val) {
     std::lock_guard<std::mutex> lock(m_paramMutex);
     m_paramDict[RID] = val;
 }
@@ -59,7 +60,7 @@ void Motor::updateState(int status, double q, double dq, double tau, int tmos, i
 
 StateResult Motor::parseMotorStateData(const std::vector<uint8_t> &data) {
     if (data.size() < 8) {
-        return {0, 0, 0, 0, 0, false};
+        return {0, 0.0, 0.0, 0.0, 0, 0, false};
     }
 
     // Parse state data
@@ -162,24 +163,11 @@ void Motor::setMitControl(const MITParam &mit_param) {
     }
 }
 
-void Motor::setPosvelControl(const PosVelParam &posvel_param) {
-    std::lock_guard<std::mutex> txn(m_transactionMutex);
-    auto pb = utility::floatToUint8s(static_cast<float>(posvel_param.q));
-    auto vb = utility::floatToUint8s(static_cast<float>(posvel_param.dq));
-
-    dataframe_t df;
-    memcpy(df.data, &pb, sizeof(float));
-    memcpy(df.data + 4, &vb, sizeof(float));
-    sendMessage(df, 8, 0, false);
-}
-
 void Motor::getMotorStatus() {
     std::lock_guard<std::mutex> txn(m_transactionMutex);
-    dataframe_t data;
-    data.updateMotorStatus.can_id = m_deviceId;
-    data.updateMotorStatus.cmd[0] = 0xcc;
-    data.updateMotorStatus.cmd[1] = 0;
-    sendMessage(data, 8, CMD_API_GET_MOTOR_STATUS, false);
+    dataframe_get_motor_status_t status{static_cast<int16_t>(m_deviceId), {0xcc, 0x00}, {0, 0, 0, 0}};
+    dataframe_t data{status};
+    sendMessage(data, 4, CMD_API_GET_MOTOR_STATUS, false);
 }
 
 void Motor::getRegParam(int RID) {
@@ -189,34 +177,45 @@ void Motor::getRegParam(int RID) {
     if (dt_us > 100) {
         SPDLOG_WARN("Motor[{}]::getRegParam waited {}us for transaction mutex", m_deviceId, dt_us);
     }
-    dataframe_t data;
-    data.registerParam.can_id = m_deviceId;
-    data.registerParam.cmd = 0x33;
-    data.registerParam.reg_id = RID;
+    dataframe_reg_param_t reg{static_cast<int16_t>(m_deviceId), 0x33, static_cast<uint8_t>(RID), {0, 0, 0, 0}};
+    dataframe_t data{reg};
     // Fire-and-forget: response arrives asynchronously via
     // UdpServer::dispatchMessage() → MotorParamCache (lock-free atomics).
     // No prepareWait()/waitResponse() — avoids blocking setMitControl()
     // in the 400 Hz leg thread which shares m_transactionMutex.
-    sendMessage(data, 8, CMD_API_GET_MOTOR_PARAMETERS, false);
+    sendMessage(data, 4, CMD_API_GET_MOTOR_PARAMETERS, false);
 }
 
-void Motor::writeRegParam(int RID, int val) {
+void Motor::writeRegParam(int RID, double val) {
     std::lock_guard<std::mutex> txn(m_transactionMutex);
-    dataframe_t data;
-    data.registerParam.can_id = m_deviceId;
-    data.registerParam.cmd = 0x55;
-    data.registerParam.reg_id = RID;
-    //data.writeRegisterParam.data=val;
+
+    // Encode as uint32 for integer registers and as float for all others.
+    uint8_t d0, d1, d2, d3;
+    if ((7 <= RID && RID <= 10) || (13 <= RID && RID <= 16) || (35 <= RID && RID <= 36)) {
+        uint32_t u32 = static_cast<uint32_t>(val);
+        d0 = static_cast<uint8_t>(u32 & 0xFF);
+        d1 = static_cast<uint8_t>((u32 >> 8) & 0xFF);
+        d2 = static_cast<uint8_t>((u32 >> 16) & 0xFF);
+        d3 = static_cast<uint8_t>((u32 >> 24) & 0xFF);
+    } else {
+        auto float_bytes = utility::floatToUint8s(static_cast<float>(val));
+        d0 = float_bytes[0];
+        d1 = float_bytes[1];
+        d2 = float_bytes[2];
+        d3 = float_bytes[3];
+    }
+
+    dataframe_reg_param_t reg{static_cast<int16_t>(m_deviceId), 0x55, static_cast<uint8_t>(RID), {d0, d1, d2, d3}};
+    dataframe_t data{reg};
     sendMessage(data, 8, CMD_API_WRITE_MOTOR_PARAMETERS, false);
 }
 
 void Motor::saveRegParam(int RID) {
+    (void)RID; // Reference example ignores the RID for the save command.
     std::lock_guard<std::mutex> txn(m_transactionMutex);
-    dataframe_t data;
-    data.registerParam.can_id = m_deviceId;
-    data.registerParam.cmd = 0xaa;
-    data.registerParam.reg_id = RID;
-    sendMessage(data, 8, CMD_API_SAVE_MOTOR_PARAMETERS, false);
+    dataframe_reg_param_t reg{static_cast<int16_t>(m_deviceId), 0xaa, 0x01, {0, 0, 0, 0}};
+    dataframe_t data{reg};
+    sendMessage(data, 4, CMD_API_SAVE_MOTOR_PARAMETERS, false);
 }
 
 void Motor::callback(const uint8_t *msg, size_t size) {
@@ -253,7 +252,7 @@ void Motor::callback(const uint8_t *msg, size_t size) {
 
 void Motor::sendMessage(dataframe_t &dataFrame, int len, int command_id, bool reply) {
     m_commandsSent.fetch_add(1, std::memory_order_relaxed);
-    m_canHandle->writePacket(dataFrame.data, 8, command_id, reply);
+    m_canHandle->writePacket(dataFrame.data, len, command_id, reply);
 }
 
 LimitParam Motor::getLimitParam(MotorType motor_type) {

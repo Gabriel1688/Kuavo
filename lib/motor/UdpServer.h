@@ -23,6 +23,10 @@
 #include <unistd.h>
 #include <vector>
 
+#ifndef FRIEND_TEST
+#define FRIEND_TEST(test_case_name, test_name) friend class test_case_name##_##test_name##_Test
+#endif
+
 #pragma pack(1)
 struct CANFrame {
     uint8_t FrameHeader = 0x08;// 0：标准帧 0： 数据帧, DLC = xx;
@@ -60,6 +64,16 @@ private:
     std::map<int32_t, HAL_CANHandle> m_frameIds;// keep the reply frameId and handle of device.
     std::map<HAL_CANHandle, std::shared_ptr<CANStorage>> *m_canHandles;
     mercury::MotorParamCache *m_paramCache = nullptr;
+
+    FRIEND_TEST(UdpServerTest, ParameterResponseStoresBusVoltageAndSignalsReply);
+    FRIEND_TEST(UdpServerTest, ParameterResponseStoresBusCurrentAndInertia);
+    FRIEND_TEST(UdpServerTest, ParameterResponseWithNullCacheStillDeliversToSubscriber);
+    FRIEND_TEST(UdpServerTest, ParameterResponseUses16BitCanId);
+    FRIEND_TEST(UdpServerTest, ParameterResponseIntegerRidCallsSubscriberAndClearsReply);
+    FRIEND_TEST(UdpServerTest, NonParameterResponseUsesPendingReplyIfRegistered);
+    FRIEND_TEST(UdpServerTest, NonParameterResponseFallsBackToSubscriberByDerivedDeviceId);
+
+    friend class UdpServerTest;
 
     void dispatchMessage(const CANFrame &frame, size_t msgSize);
     bool init(const std::string address, uint16_t localPort, uint16_t remotePort);

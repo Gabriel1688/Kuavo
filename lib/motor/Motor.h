@@ -5,7 +5,6 @@
 #include "DmFrame.h"
 #include <atomic>
 #include <cstdint>
-#include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -95,13 +94,11 @@ public:
     void clearMotorError();
     void getMotorStatus();
     void getRegParam(int RID);
-    void writeRegParam(int RID, int val);
+    void writeRegParam(int RID, double val);
     void saveRegParam(int RID);
 
     //Only support the MIT control mode.
     void setMitControl(const MITParam &mit_param);
-    void setPosvelControl(const PosVelParam &posvel_param);
-
     void callback(const uint8_t *msg, size_t size);
 
     // Static trampoline for function-pointer-based callback dispatch.
@@ -113,7 +110,7 @@ public:
     // State update methods
     void updateState(int status, double q, double dq, double tau, int tmos, int trotor);
     void setEnabled(bool enabled);
-    void setTempParam(int RID, int val);
+    void setTempParam(int RID, double val);
     void setStateTmos(int tmos) {
         m_stateTmos.store(tmos, std::memory_order_release);
     }
@@ -142,11 +139,6 @@ private:
     std::atomic<uint64_t> m_lastUpdateTime{};
     std::atomic<uint64_t> m_commandsSent{0};
     std::atomic<uint64_t> m_feedbacksReceived{0};
-
-    // Motor feedback parameters  --reserved.
-    // https://github.com/dmBots/motor-control-routine/blob/9137a5bdacc295ccd165ef6e7d06e649a517d096/
-    // stm32%E4%BE%8B%E7%A8%8B/dm_ctrl(DM3519%20%E4%B8%80%E6%8B%96%E5%9B%9B)/User/dm_motor_drv.h#L177
-    motor_ctrl_t m_motorCtrl;
 
     // Parameter storage
     std::map<int, double> m_paramDict;
