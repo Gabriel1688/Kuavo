@@ -1,0 +1,18 @@
+Category,References,Qty per board,Unit,Part,Manufacturer / style,LCSC / search
+Hardware,"J_IN_POS, J_IN_NEG",2,pos,"M5 PCB lug terminal (plated Ø5.3 mm hole, no component): the OT-10-5 cable lug (two on PDB1: in from the capacitor bank, out to PDB2) is held by the AOFENG M5 × 16 bolt C5341527 and M5 flange nut C5138823 listed under Mechanical",-,-
+Component,"C1, C2",2,pc,"1000uF 63V, Ø16×25 mm, 7.5 mm pitch, 105°C low-impedance long-life (KYA series)",NCC / Nippon Chemi-Con EKYA630ELL102ML25S,C515859
+Hardware,"TP_IN, TP_GND1",2,pc,"2.54 mm single pin (breakaway header, 0.64 mm square pin) in a 1.0 mm plated hole",generic,search 2.54mm pin header
+Component,LED1,1,pc,"5 mm water-clear ultra-bright pure green LED (InGaN), bus-live indicator; visible at the 3 mA the bleeder resistor allows",MEIHUA MHL5013UGTC,C7470870
+Component,R1,1,pc,"15 kΩ 1/2 W 1% metal film axial, D2.7 × L6.2 mm, vertical mount",VO (翔胜) MF1/2WS-15K±1%-OT52,C601870
+Component,R_GND,1,pc,0 Ω 1/4 W axial jumper (or wire link),generic,search 0R 1/4W axial
+Component,"F1, F2, F3, F4, F5",10,pc,"Littelfuse 122-series PCB fuse clip for 6.35×32 mm fuse, straight leads, ear end-stop, 30 A max","Littelfuse 0122 0088Z (122 088), BeCu tin-plated",C206903
+Component,"D1, D2, D3, D4, D5",5,pc,"Bidirectional TVS 1.5KE56CA, DO-201AD, 47.8 V standoff, 53.2 V min breakdown, 77 V clamp at 19.7 A",Littelfuse,C1973354
+Component,"J1, J2, J3, J4, J5",5,pc,"XT30PW-M30.G.Y horizontal board-mount male, 3 mm pins, yellow",AMASS,C431092
+Component,"J6, J7, J8, J9, J10",5,pc,"JST GH 1.25 mm 2-pin side-entry SMT header, 1 A, latching; motor ports, pin 1 CAN_H, 2 CAN_L (matches the DM motor socket, H left); hand-solderable with a fine tip and flux",JST SM02B-GHS-TB(LF)(SN),"Taobao (genuine JST, ~¥0.5)"
+Component,J11,1,pc,"JST GH 1.25 mm 3-pin side-entry SMT header, 1 A, latching; gateway and panel ports, pin 1 CAN_H, 2 CAN_L, 3 CAN_GND",JST SM03B-GHS-TB(LF)(SN),"Taobao (genuine JST, ~¥0.5)"
+Fuse,,5,pc,"15 A time-delay ceramic 6.35×32 mm, 250 Vac / 125 Vdc, 10 kA DC interrupting",EATON BK/MDA-15-R,C3157163
+Mechanical,,4,pc,"M3 × 12 mm female-female (through-threaded) hex standoff, brass, PCB to mounting surface; the back-side fuses and XT30s need ≥12 mm, go taller if the surface is uneven. Alternate: nylon HIWA HP-12M3*12, C123697",Shuntian M3*12 brass hollow hex standoff,C551332
+Mechanical,,8,pc,"M3 × 6 mm pan-head Phillips machine screw, nickel-plated steel, one each side of each standoff (board side and mounting-surface side)",Shuntian PM3X6,C357543
+Mechanical,,2,pc,"M5 × 16 mm 304 stainless hex bolt with captive spring + flat washer (GB9074.17 three-piece), clamps one or two OT-10-5 cable lugs onto the M5 pad from the top (J_IN_POS, J_IN_NEG; PDB1 carries two, stack 12.1 mm, 3.9 mm thread left); M5 × 12 version C5341542 also fits but leaves only ~1.4 mm of thread past the nut",AOFENG GB9074.17 M5-0.8X16 304 A2-70,C5341527
+Mechanical,,2,pc,"M5 304 stainless flange nut (integral washer face, 7.8 mm A/F, 4.8 mm tall) under the board; replaces the loose flat washer. Plain DIN934 nut C5210346 + flat washer is the alternative",AOFENG DIN6923 M5-0.8 304,C5138823
+Mechanical,,3,pc,"Heat-shrink Ø10 mm over the OT-10-5 lug barrels (4 on PDB1, 2 on PDB2)",generic,already owned

@@ -1,0 +1,17 @@
+﻿LCSC Part Number,Quantity,Manufacturer Part Number,Manufacturer,Description,Package,Customer Reference
+C515859,6,EKYA630ELL102ML25S,NCC / Nippon Chemi-Con,1000uF 63V 105C low-impedance long-life electrolytic (KYA),"D16xL25 mm, 7.5 mm pitch",PDB x2
+C7470870,4,MHL5013UGTC,MEIHUA,"5 mm water-clear pure green LED (InGaN), bus-live indicator",5 mm THT,PDB x2
+C206903,22,0122 0088Z (122 088),Littelfuse,"PCB fuse clip for 6.35x32 mm fuse, straight leads, end-stop, 30 A",THT,PDB x2
+C1973354,12,1.5KE56CA,Littelfuse,"Bidirectional TVS 1500 W, 47.8 V standoff, 77 V clamp",DO-201AD,PDB x2
+C431092,12,XT30PW-M30.G.Y,AMASS,"XT30PW horizontal board-mount male, 3 mm pins, yellow",THT right-angle,PDB x2
+C3157163,12,BK/MDA-15-R,EATON,"15 A time-delay ceramic fuse 6.35x32 mm, 250 Vac / 125 Vdc",6.35x32 mm,PDB x2
+C357543,28,PM3X6,Shuntian,"M3 x 6 mm pan-head Phillips machine screw, nickel-plated steel",M3x6,"PDB x2, panel"
+C8461,2,WJ2EDGV-5.08-2P,Ningbo Kangnex,"5.08 mm 2-pin vertical pluggable terminal header, 300 V 10 A",THT 5.08 mm,Panel
+C71370,2,WJ2EDGK-5.08-2P,Ningbo Kangnex,5.08 mm 2-pin screw plug for WJ2EDGV-5.08-2P,Plug,Panel
+C157931,2,S2B-XH-A(LF)(SN),JST,"XH 2.54 mm 2-pin right-angle (side-entry) header, no boss",THT right-angle,Panel
+C8438,4,WJ2EDGV-5.08-3P,Ningbo Kangnex,"5.08 mm 3-pin vertical pluggable terminal header, 300 V 10 A",THT 5.08 mm,Panel
+C71371,4,WJ2EDGK-5.08-3P,Ningbo Kangnex,"5.08 mm 3-pin screw plug for WJ2EDGV-5.08-3P, 450 V 20 A",Plug,Panel
+C118179,20,TP-5 (M3X5+6),HIWA,M3 x 5 + 6 mm male-female hex nylon (PA66) standoff,"M3, 5.5 mm A/F",Panel
+C3662332,3,142.5631.5602,Littelfuse,60 A 58 VDC bolt-in MIDI fuse (not 153.5631.5602 = 32 V),MIDI bolt-in,Main protection
+C427662,1,04980900ZXT,Littelfuse,M5 MIDI fuse holder with cover,Chassis mount,Main protection
+C334294,2,CR-L5W-1KΩ 5% P,CCO,"1 kOhm 5 W cement resistor, bleeder (two in series across the cap bank)",Axial 5 W,Capacitor bank

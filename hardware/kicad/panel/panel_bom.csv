@@ -1,0 +1,9 @@
+Category,References,Qty per board,Unit,Part,Manufacturer / style,LCSC / search
+Component,J_24V_EXT,1,set,"5.08 mm 2-pin vertical pluggable header WJ2EDGV-5.08-2P (300 V 10 A) + screw plug WJ2EDGK-5.08-2P; Kangnex drawing: 1.0 mm square pins, 1.6 mm PCB holes, 10.16 x 12.2 mm body, 7.8 to 8.3 mm tall (flush with the outer wall face at 5 mm standoff + 3 mm wall)",Ningbo Kangnex,C8461 header + C71370 plug
+Component,J_24V_INT,1,set,"XH2.54 2-pin right-angle (side-entry) header S2B-XH-A(LF)(SN), no boss, 9.8 mm mounting height; with XHP-2 housing + 2 SXH crimp pins",JST,"C157931 header; search XHP-2 housing, SXH-001T-P0.6 pins"
+Component,R_GND3,1,pc,0 Ω 1/4 W axial jumper (or wire link),generic,search 0R 1/4W axial
+Component,"J_CAN1_EXT, J_CAN2_EXT, J_CAN3_EXT",3,set,"5.08 mm 3-pin vertical pluggable header WJ2EDGV-5.08-3P (300 V 10 A) + screw plug WJ2EDGK-5.08-3P (450 V 20 A); Kangnex drawing: 1.0 mm square pins, 1.6 mm PCB holes, 15.24 x 12.2 mm body, 7.8 to 8.3 mm tall",Ningbo Kangnex,C8438 header + C71371 plug
+Component,"J_CAN1_INT, J_CAN2_INT, J_CAN3_INT",3,pc,"JST GH 1.25 mm 3-pin side-entry SMT header, 1 A, latching; gateway and panel ports, pin 1 CAN_H, 2 CAN_L, 3 CAN_GND",JST SM03B-GHS-TB(LF)(SN),"Taobao (genuine JST, ~¥0.5)"
+Mechanical,,4,pc,"M3 × 5 + 6 mm male-female hex nylon (PA66) standoff, 5.5 mm across flats: 6 mm male stud through the 3 mm wall (nut outside) or into a blind M3 boss, 5 mm body sets the PCB gap, female end takes the board-side screw. (A female-female 5 mm standoff such as HIWA HP-5 C123700 does not work here: screws from both sides meet inside the body.)",HIWA TP-5 (M3X5+6),"C118179, MOQ 20"
+Mechanical,,4,pc,"M3 × 6 mm pan-head Phillips machine screw, nickel-plated steel, board side into the standoff female end (4.4 mm engagement)",Shuntian PM3X6,C357543
+Mechanical,,4,pc,M3 nylon hex nut on the standoff stud outside the wall (wall with through holes; not needed with blind bosses),HIWA PN-3,C115937

@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1568" height="645" viewBox="0 0 1568 645" font-family="Helvetica, Arial, sans-serif" font-size="11">
+<defs><marker id="ae" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L7,4 L0,7 z" fill="#1f4e9a"/></marker><marker id="as" markerWidth="8" markerHeight="8" refX="1" refY="4" orient="auto"><path d="M8,1 L1,4 L8,7 z" fill="#1f4e9a"/></marker></defs>
+<rect width="1568" height="645" fill="#fff"/>
+<text x="20" y="28" font-size="18" font-weight="bold">Bulkhead panel rev7: chassis wall machining (view from outside)</text>
+<text x="20" y="46" fill="#444">Red = cut in the 3 mm wall; dashed = PCB outline behind it; dimensions in mm in the PCB frame.</text>
+<line x1="150.0" y1="135.0" x2="150.0" y2="415.0" stroke="#eee" stroke-width="1"/>
+<text x="150.0" y="430.4" font-size="8" fill="#999" text-anchor="middle">-40</text>
+<line x1="220.0" y1="135.0" x2="220.0" y2="415.0" stroke="#eee" stroke-width="1"/>
+<text x="220.0" y="430.4" font-size="8" fill="#999" text-anchor="middle">-30</text>
+<line x1="290.0" y1="135.0" x2="290.0" y2="415.0" stroke="#eee" stroke-width="1"/>
+<text x="290.0" y="430.4" font-size="8" fill="#999" text-anchor="middle">-20</text>
+<line x1="360.0" y1="135.0" x2="360.0" y2="415.0" stroke="#eee" stroke-width="1"/>
+<text x="360.0" y="430.4" font-size="8" fill="#999" text-anchor="middle">-10</text>
+<line x1="430.0" y1="135.0" x2="430.0" y2="415.0" stroke="#eee" stroke-width="1"/>
+<text x="430.0" y="430.4" font-size="8" fill="#999" text-anchor="middle">0</text>
+<line x1="500.0" y1="135.0" x2="500.0" y2="415.0" stroke="#eee" stroke-width="1"/>
+<text x="500.0" y="430.4" font-size="8" fill="#999" text-anchor="middle">10</text>
+<line x1="570.0" y1="135.0" x2="570.0" y2="415.0" stroke="#eee" stroke-width="1"/>
+<text x="570.0" y="430.4" font-size="8" fill="#999" text-anchor="middle">20</text>
+<line x1="640.0" y1="135.0" x2="640.0" y2="415.0" stroke="#eee" stroke-width="1"/>
+<text x="640.0" y="430.4" font-size="8" fill="#999" text-anchor="middle">30</text>
+<line x1="710.0" y1="135.0" x2="710.0" y2="415.0" stroke="#eee" stroke-width="1"/>
+<text x="710.0" y="430.4" font-size="8" fill="#999" text-anchor="middle">40</text>
+<line x1="780.0" y1="135.0" x2="780.0" y2="415.0" stroke="#eee" stroke-width="1"/>
+<text x="780.0" y="430.4" font-size="8" fill="#999" text-anchor="middle">50</text>
+<line x1="850.0" y1="135.0" x2="850.0" y2="415.0" stroke="#eee" stroke-width="1"/>
+<text x="850.0" y="430.4" font-size="8" fill="#999" text-anchor="middle">60</text>
+<line x1="920.0" y1="135.0" x2="920.0" y2="415.0" stroke="#eee" stroke-width="1"/>
+<text x="920.0" y="430.4" font-size="8" fill="#999" text-anchor="middle">70</text>
+<line x1="990.0" y1="135.0" x2="990.0" y2="415.0" stroke="#eee" stroke-width="1"/>
+<text x="990.0" y="430.4" font-size="8" fill="#999" text-anchor="middle">80</text>
+<line x1="1060.0" y1="135.0" x2="1060.0" y2="415.0" stroke="#eee" stroke-width="1"/>
+<text x="1060.0" y="430.4" font-size="8" fill="#999" text-anchor="middle">90</text>
+<line x1="150.0" y1="135.0" x2="1088.0" y2="135.0" stroke="#eee" stroke-width="1"/>
+<text x="141.6" y="138.5" font-size="8" fill="#999" text-anchor="end">0</text>
+<line x1="150.0" y1="205.0" x2="1088.0" y2="205.0" stroke="#eee" stroke-width="1"/>
+<text x="141.6" y="208.5" font-size="8" fill="#999" text-anchor="end">10</text>
+<line x1="150.0" y1="275.0" x2="1088.0" y2="275.0" stroke="#eee" stroke-width="1"/>
+<text x="141.6" y="278.5" font-size="8" fill="#999" text-anchor="end">20</text>
+<line x1="150.0" y1="345.0" x2="1088.0" y2="345.0" stroke="#eee" stroke-width="1"/>
+<text x="141.6" y="348.5" font-size="8" fill="#999" text-anchor="end">30</text>
+<line x1="150.0" y1="415.0" x2="1088.0" y2="415.0" stroke="#eee" stroke-width="1"/>
+<text x="141.6" y="418.5" font-size="8" fill="#999" text-anchor="end">40</text>
+<rect x="430.0" y="135.0" width="658.0" height="280.0" fill="none" stroke="#555" stroke-width="1.5" stroke-dasharray="6,4"/>
+<text x="1081.0" y="404.5" font-size="9" fill="#555" text-anchor="end">PCB outline 94 × 40 (reference, behind the wall)</text>
+<circle cx="465.0" cy="170.0" r="11.2" fill="none" stroke="#c0392b" stroke-width="1.5"/>
+<line x1="442.6" y1="170.0" x2="487.4" y2="170.0" stroke="#c0392b" stroke-width="0.7"/>
+<line x1="465.0" y1="147.6" x2="465.0" y2="192.4" stroke="#c0392b" stroke-width="0.7"/>
+<text x="489.5" y="145.5" font-size="9" fill="#c0392b" text-anchor="start" font-weight="bold">MH1 (5, 5)</text>
+<circle cx="1053.0" cy="170.0" r="11.2" fill="none" stroke="#c0392b" stroke-width="1.5"/>
+<line x1="1030.6" y1="170.0" x2="1075.4" y2="170.0" stroke="#c0392b" stroke-width="0.7"/>
+<line x1="1053.0" y1="147.6" x2="1053.0" y2="192.4" stroke="#c0392b" stroke-width="0.7"/>
+<text x="906.0" y="145.5" font-size="9" fill="#c0392b" text-anchor="start" font-weight="bold">MH2 (89, 5)</text>
+<circle cx="465.0" cy="380.0" r="11.2" fill="none" stroke="#c0392b" stroke-width="1.5"/>
+<line x1="442.6" y1="380.0" x2="487.4" y2="380.0" stroke="#c0392b" stroke-width="0.7"/>
+<line x1="465.0" y1="357.6" x2="465.0" y2="402.4" stroke="#c0392b" stroke-width="0.7"/>
+<text x="489.5" y="355.5" font-size="9" fill="#c0392b" text-anchor="start" font-weight="bold">MH3 (5, 35)</text>
+<circle cx="1053.0" cy="380.0" r="11.2" fill="none" stroke="#c0392b" stroke-width="1.5"/>
+<line x1="1030.6" y1="380.0" x2="1075.4" y2="380.0" stroke="#c0392b" stroke-width="0.7"/>
+<line x1="1053.0" y1="357.6" x2="1053.0" y2="402.4" stroke="#c0392b" stroke-width="0.7"/>
+<text x="906.0" y="355.5" font-size="9" fill="#c0392b" text-anchor="start" font-weight="bold">MH4 (89, 35)</text>
+<rect x="502.8" y="175.5" width="78.4" height="92.4" fill="none" stroke="#c0392b" stroke-width="1.5"/>
+<text x="542.0" y="213.3" font-size="9" fill="#c0392b" text-anchor="middle" font-weight="bold">J_24V_EXT</text>
+<text x="542.0" y="232.9" font-size="8" fill="#c0392b" text-anchor="middle">11.2 × 13.2 slot</text>
+<text x="542.0" y="283.3" font-size="8" fill="#c0392b" text-anchor="middle">centre (16, 12.4)</text>
+<rect x="625.3" y="175.5" width="113.4" height="92.4" fill="none" stroke="#c0392b" stroke-width="1.5"/>
+<text x="682.0" y="213.3" font-size="9" fill="#c0392b" text-anchor="middle" font-weight="bold">J_CAN1_EXT</text>
+<text x="682.0" y="232.9" font-size="8" fill="#c0392b" text-anchor="middle">16.2 × 13.2 slot</text>
+<text x="682.0" y="283.3" font-size="8" fill="#c0392b" text-anchor="middle">centre (36, 12.4)</text>
+<rect x="765.3" y="175.5" width="113.4" height="92.4" fill="none" stroke="#c0392b" stroke-width="1.5"/>
+<text x="822.0" y="213.3" font-size="9" fill="#c0392b" text-anchor="middle" font-weight="bold">J_CAN2_EXT</text>
+<text x="822.0" y="232.9" font-size="8" fill="#c0392b" text-anchor="middle">16.2 × 13.2 slot</text>
+<text x="822.0" y="283.3" font-size="8" fill="#c0392b" text-anchor="middle">centre (56, 12.4)</text>
+<rect x="905.3" y="175.5" width="113.4" height="92.4" fill="none" stroke="#c0392b" stroke-width="1.5"/>
+<text x="962.0" y="213.3" font-size="9" fill="#c0392b" text-anchor="middle" font-weight="bold">J_CAN3_EXT</text>
+<text x="962.0" y="232.9" font-size="8" fill="#c0392b" text-anchor="middle">16.2 × 13.2 slot</text>
+<text x="962.0" y="283.3" font-size="8" fill="#c0392b" text-anchor="middle">centre (76, 12.4)</text>
+<circle cx="276.0" cy="275.0" r="55.6" fill="none" stroke="#c0392b" stroke-width="1.5"/>
+<line x1="164.7" y1="275.0" x2="387.3" y2="275.0" stroke="#c0392b" stroke-width="0.7"/>
+<line x1="276.0" y1="163.7" x2="276.0" y2="386.3" stroke="#c0392b" stroke-width="0.7"/>
+<text x="199.0" y="201.5" font-size="9" fill="#c0392b" text-anchor="start" font-weight="bold">GROMMET_48V Ø15.9 (-22, 20)</text>
+<line x1="430.0" y1="72.0" x2="1088.0" y2="72.0" stroke="#1f4e9a" marker-start="url(#as)" marker-end="url(#ae)"/>
+<text x="759.0" y="68.0" font-size="10" fill="#1f4e9a" text-anchor="middle">94</text>
+<line x1="108.0" y1="135.0" x2="108.0" y2="415.0" stroke="#1f4e9a" marker-start="url(#as)" marker-end="url(#ae)"/>
+<text x="104.0" y="275.0" font-size="10" fill="#1f4e9a" text-anchor="end" dominant-baseline="middle">40</text>
+<line x1="430.0" y1="107.0" x2="465.0" y2="107.0" stroke="#1f4e9a" marker-start="url(#as)" marker-end="url(#ae)"/>
+<text x="447.5" y="119.0" font-size="10" fill="#1f4e9a" text-anchor="middle">5</text>
+<line x1="430.0" y1="107.0" x2="1053.0" y2="107.0" stroke="#1f4e9a" marker-start="url(#as)" marker-end="url(#ae)"/>
+<text x="741.5" y="103.0" font-size="10" fill="#1f4e9a" text-anchor="middle">89</text>
+<line x1="1116.0" y1="135.0" x2="1116.0" y2="170.0" stroke="#1f4e9a" marker-start="url(#as)" marker-end="url(#ae)"/>
+<text x="1120.0" y="152.5" font-size="10" fill="#1f4e9a" text-anchor="start" dominant-baseline="middle">5</text>
+<line x1="1151.0" y1="135.0" x2="1151.0" y2="380.0" stroke="#1f4e9a" marker-start="url(#as)" marker-end="url(#ae)"/>
+<text x="1155.0" y="257.5" font-size="10" fill="#1f4e9a" text-anchor="start" dominant-baseline="middle">35</text>
+<line x1="276.0" y1="457.0" x2="430.0" y2="457.0" stroke="#1f4e9a" marker-start="url(#as)" marker-end="url(#ae)"/>
+<text x="353.0" y="469.0" font-size="10" fill="#1f4e9a" text-anchor="middle">22</text>
+<line x1="192.0" y1="135.0" x2="192.0" y2="275.0" stroke="#1f4e9a" marker-start="url(#as)" marker-end="url(#ae)"/>
+<text x="188.0" y="205.0" font-size="10" fill="#1f4e9a" text-anchor="end" dominant-baseline="middle">20</text>
+<line x1="1088.0" y1="170.0" x2="1158.0" y2="170.0" stroke="#1f4e9a" stroke-width="0.6" stroke-dasharray="2,2"/>
+<line x1="1088.0" y1="380.0" x2="1158.0" y2="380.0" stroke="#1f4e9a" stroke-width="0.6" stroke-dasharray="2,2"/>
+<line x1="1053.0" y1="170.0" x2="1053.0" y2="100.0" stroke="#1f4e9a" stroke-width="0.6" stroke-dasharray="2,2"/>
+<line x1="276.0" y1="275.0" x2="276.0" y2="464.0" stroke="#1f4e9a" stroke-width="0.6" stroke-dasharray="2,2"/>
+<line x1="276.0" y1="275.0" x2="185.0" y2="275.0" stroke="#1f4e9a" stroke-width="0.6" stroke-dasharray="2,2"/>
+<line x1="542.0" y1="289.0" x2="682.0" y2="289.0" stroke="#1f4e9a" marker-start="url(#as)" marker-end="url(#ae)"/>
+<text x="612.0" y="285.0" font-size="10" fill="#1f4e9a" text-anchor="middle">20 pitch</text>
+<line x1="682.0" y1="289.0" x2="822.0" y2="289.0" stroke="#1f4e9a" marker-start="url(#as)" marker-end="url(#ae)"/>
+<text x="752.0" y="285.0" font-size="10" fill="#1f4e9a" text-anchor="middle">20</text>
+<line x1="822.0" y1="289.0" x2="962.0" y2="289.0" stroke="#1f4e9a" marker-start="url(#as)" marker-end="url(#ae)"/>
+<text x="892.0" y="285.0" font-size="10" fill="#1f4e9a" text-anchor="middle">20</text>
+<line x1="1116.0" y1="135.0" x2="1116.0" y2="221.8" stroke="#1f4e9a" marker-start="url(#as)" marker-end="url(#ae)"/>
+<text x="1120.0" y="178.4" font-size="10" fill="#1f4e9a" text-anchor="start" dominant-baseline="middle">12.4 (slot centres)</text>
+<line x1="1088.0" y1="221.8" x2="1158.0" y2="221.8" stroke="#1f4e9a" stroke-width="0.6" stroke-dasharray="2,2"/>
+<text x="20.0" y="515.0" font-size="10" fill="#444" text-anchor="start">View: Seen from OUTSIDE the chassis: the PCB's component (top) side faces the wall, so this is the KiCad top view. Marking the INNER face: mirror left-right (x → −x).</text>
+<text x="20.0" y="531.0" font-size="10" fill="#444" text-anchor="start">Frame: x = 0 at the PCB's left edge, y down from the PCB's top edge. CAD bottom-left origin: y' = 40 − y. Add 0.5 to 1.0 mm to every cutout; wall is 3 mm thick.</text>
+<text x="20.0" y="547.0" font-size="10" fill="#444" text-anchor="start">M3: Ø3.2 mm through holes with M3 nylon nut outside, or blind M3 bosses ≥ 6 mm deep. Standoff HIWA TP-5 (M3 × 5 + 6): 5 mm PCB gap, 6 mm stud through the wall.</text>
+<text x="20.0" y="563.0" font-size="10" fill="#444" text-anchor="start">Slots: Kangnex WJ2EDGV-5.08 header bodies (10.16 × 12.2 for 2P, 15.24 × 12.2 for 3P) + 1 mm; 7.8 to 8.3 mm tall, flush with the outer face. Slot centre is 2.4 mm below the pin row.</text>
+<text x="20.0" y="579.0" font-size="10" fill="#444" text-anchor="start">Grommet: Ø15.9 mm (5/8 in, a 16 mm drill is fine) for the KSS SB16 snap bushing, two Ø6 mm 8AWG cables. Any spot with ≥ 10 mm of wall to the PCB edge works.</text>
+<text x="20.0" y="595.0" font-size="10" fill="#444" text-anchor="start">Depth: Inside: 5 standoff + 1.6 PCB + 9.8 XH header = 16.4 mm below the inner face (limit 20). Outside: header tops flush, plugs WJ2EDGK add ≈ 15 mm plus cable.</text>
+</svg>
