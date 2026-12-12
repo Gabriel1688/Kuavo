@@ -262,9 +262,8 @@ private:
         std::vector<pollfd> poll_items;
         poll_items.push_back(item);
 
-         //TODO:: change to 200Hz for real motor communication.
-        // Use a high-resolution timer for 2.5ms (400Hz) periodic execution
-        static constexpr uint64_t PERIOD_NS = 2'500'000ULL;  // 2.5ms = 400Hz
+        // Use a high-resolution timer for 5ms (200Hz) periodic execution
+        static constexpr uint64_t PERIOD_NS = 5'000'000ULL;  // 5ms = 200Hz
         uint64_t next_wake_ns = monotonic_ns();
 
         while (m_entryThreadRunning) {

@@ -275,7 +275,7 @@ static void simulate_mit_encoding_work(int num_motors) {
 }
 
 // ============================================================
-// Thread 2/3: Leg Subsystem (400Hz, SCHED_FIFO 90) [1]
+// Thread 2/3: Leg Subsystem (200Hz, SCHED_FIFO 90) [1]
 // Simulates controllerPeriodic(): read SHM cmd, MIT encode,
 // send CAN, receive feedback, write staging buffer
 // ============================================================
@@ -441,7 +441,7 @@ static void imu_thread_fn() {
 }
 
 // ============================================================
-// Thread 5: Composer (400Hz, SCHED_FIFO 85) [1]
+// Thread 5: Composer (200Hz, SCHED_FIFO 85) [1]
 // Reads all 3 staging buffers, checks integrity, merges
 // ============================================================
 
@@ -899,7 +899,7 @@ int main(int argc, char* argv[]) {
            total_torn == 0 ? "PASS (no torn reads)" :
            "FAIL (torn reads detected — double buffer not atomic)");
 
-    // IMU staleness analysis (expected ~20% at 500Hz IMU vs 400Hz Composer) [1]
+    // IMU staleness analysis (expected ~20% at 250Hz IMU vs 200Hz Composer) [1]
     printf("\n  === IMU STALENESS ===\n");
     uint64_t composer_iters = g_results[4].iterations;
     uint64_t stale = g_results[4].stale_reads;
@@ -907,7 +907,7 @@ int main(int argc, char* argv[]) {
                        100.0 * stale / (composer_iters * 3) : 0; // 3 sources
     printf("    Composer stale reads:  %lu (%.1f%% of total source reads)\n",
            stale, stale_pct);
-    printf("    Expected IMU stale:    ~20%% (500Hz IMU vs 400Hz Composer)\n");
+    printf("    Expected IMU stale:    ~20%% (250Hz IMU vs 200Hz Composer)\n");
 
     printf("\n============================================================\n");
     printf("  TEST COMPLETE\n");

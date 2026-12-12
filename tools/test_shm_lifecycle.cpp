@@ -286,7 +286,7 @@ static bool test_6_5(const char* producer_path) {
     ASSERT_TRUE(!estop, "emergency_stop still false (no cleanup on kill -9)");
 
     // 7. Wait up to 150 ms, then verify the heartbeat is stale
-    //    Legged::controllerPeriodic() checks every 2.5 ms (400 Hz) and the
+    //    Legged::controllerPeriodic() checks every 5 ms (200 Hz) and the
     //    threshold is 100 ms.  After 100 ms with no heartbeat update, the
     //    consumer should detect staleness.
     printf("  Waiting 150 ms for heartbeat to go stale...\n");

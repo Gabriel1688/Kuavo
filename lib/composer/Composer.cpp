@@ -1,6 +1,6 @@
 /**
  * @file Composer.cpp
- * @brief Lock-free multi-source sensor data composition at 400 Hz.
+ * @brief Lock-free multi-source sensor data composition at 200 Hz.
  *
  * Follows the proven compose+batch pattern from test_actuator_logger.cpp:
  * read staging buffers → merge into SensorData → write SHM double buffer
@@ -86,7 +86,7 @@ void Composer::start() {
         SPDLOG_WARN("Composer: failed to set SCHED_FIFO/{}: {}",
                     SCHED_PRIORITY, strerror(ret));
     } else {
-        SPDLOG_INFO("Composer: SCHED_FIFO priority {}, 400 Hz, {}KiB stack",
+        SPDLOG_INFO("Composer: SCHED_FIFO priority {}, 200 Hz, {}KiB stack",
                     SCHED_PRIORITY, STACK_SIZE / 1024);
     }
 }
@@ -100,7 +100,7 @@ void Composer::shutdown() {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// Run loop — 400 Hz via CLOCK_MONOTONIC absolute sleep
+// Run loop — 200 Hz via CLOCK_MONOTONIC absolute sleep
 // ─────────────────────────────────────────────────────────────────────
 
 void Composer::run() {

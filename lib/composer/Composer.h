@@ -10,9 +10,9 @@
  *
  * Batching follows the proven pattern from test_actuator_logger.cpp:
  * accumulate BATCH_SIZE (4) sensor+command pairs per ring entry,
- * reducing MQTT messages from 400/s to ~100/s at 400Hz.
+ * reducing MQTT messages from 200/s to ~50/s at 200Hz.
  *
- * Thread: SCHED_FIFO priority 85, 256 KiB stack, 400 Hz (2.5 ms).
+ * Thread: SCHED_FIFO priority 85, 256 KiB stack, 200 Hz (5 ms).
  */
 
 #include "../../include/mercury_shm.h"
@@ -42,7 +42,7 @@ public:
     // Thread scheduling
     static constexpr int    SCHED_PRIORITY  = 85;
     static constexpr size_t STACK_SIZE      = 256 * 1024;  // 256 KiB
-    static constexpr uint64_t PERIOD_NS     = 2'500'000;   // 2.5 ms = 400 Hz
+    static constexpr uint64_t PERIOD_NS     = 5'000'000;   // 5 ms = 200 Hz
 
     /**
      * @param imu_stage          Per-source staging buffer for IMU data
@@ -90,7 +90,7 @@ private:
     /** Flush the current batch to the SPSC ring. */
     void flush_batch();
 
-    /** Thread run loop: 400 Hz clock_nanosleep. */
+    /** Thread run loop: 200 Hz clock_nanosleep. */
     void run();
 
     static void* thread_entry(void* arg);
