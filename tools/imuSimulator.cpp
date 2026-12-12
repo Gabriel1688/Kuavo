@@ -85,11 +85,17 @@ The 7D state vector exposed to the Mercury Controller remains `[eulerX, eulerY, 
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cerrno>
 #include <cstring>
+#include <string>
 #include <csignal>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <linux/can.h>
+#include <linux/can/raw.h>
+#include <net/if.h>
+#include <sys/ioctl.h>
 #include <thread>
 #include <unistd.h>
 
@@ -261,11 +267,13 @@ static void build_can_frame(uint8_t frame[CAN_FRAME_SIZE],
 class ImuSimulator {
 public:
     ImuSimulator(int localPort, int remotePort,
-                 uint32_t baseCanId, int freqHz)
+                 uint32_t baseCanId, int freqHz,
+                 std::string canIf = "")
         : localPort_(localPort),
           remotePort_(remotePort),
           baseCanId_(baseCanId),
-          freqHz_(freqHz) {
+          freqHz_(freqHz),
+          canIf_(std::move(canIf)) {
         cyclePeriodUs_ = 1'000'000 / freqHz;
     }
 
@@ -280,6 +288,7 @@ public:
      *   - Remote address = localhost on remotePort
      */
     bool init() {
+        if (!canIf_.empty()) return initCan();
         sockfd_ = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (sockfd_ < 0) {
             perror("Error creating socket");
@@ -324,6 +333,41 @@ public:
         return true;
     }
 
+    /** SocketCAN mode (-can IFNAME): stream onto a real or virtual CAN interface. */
+    bool initCan() {
+        sockfd_ = socket(PF_CAN, SOCK_RAW, CAN_RAW);
+        if (sockfd_ < 0) {
+            perror("Error creating CAN socket");
+            return false;
+        }
+        struct ifreq ifr;
+        memset(&ifr, 0, sizeof(ifr));
+        strncpy(ifr.ifr_name, canIf_.c_str(), IFNAMSIZ - 1);
+        if (ioctl(sockfd_, SIOCGIFINDEX, &ifr) < 0) {
+            fprintf(stderr, "CAN interface %s not found: %s\n", canIf_.c_str(), strerror(errno));
+            close(sockfd_);
+            sockfd_ = -1;
+            return false;
+        }
+        // Transmit only: drop everything the bus sends us.
+        setsockopt(sockfd_, SOL_CAN_RAW, CAN_RAW_FILTER, nullptr, 0);
+        struct sockaddr_can addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.can_family = AF_CAN;
+        addr.can_ifindex = ifr.ifr_ifindex;
+        if (bind(sockfd_, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+            perror("Error binding CAN socket");
+            close(sockfd_);
+            sockfd_ = -1;
+            return false;
+        }
+        printf("IMU Simulator (Reduced: Acc+Gyro+Quat) on SocketCAN %s\n", canIf_.c_str());
+        printf("  CAN base ID:    0x%03X (range: 0x%03X - 0x%03X)\n",
+               baseCanId_, baseCanId_, baseCanId_ + NUM_CAN_FRAMES - 1);
+        printf("  Frequency:      %d Hz\n\n", freqHz_);
+        return true;
+    }
+
     /**
      * Run the IMU streaming loop at the configured frequency.
      *
@@ -363,9 +407,19 @@ public:
                 uint8_t frame[CAN_FRAME_SIZE];
                 build_can_frame(frame, canId, v0, v1);
 
-                ssize_t sent = sendto(sockfd_, frame, CAN_FRAME_SIZE, 0,
-                                      (struct sockaddr*)&remoteAddr_,
-                                      sizeof(struct sockaddr_in));
+                ssize_t sent;
+                if (!canIf_.empty()) {
+                    struct can_frame cf;
+                    memset(&cf, 0, sizeof(cf));
+                    cf.can_id = canId & CAN_SFF_MASK;
+                    cf.len = 8;
+                    memcpy(cf.data, &frame[5], 8);
+                    sent = write(sockfd_, &cf, sizeof(cf)) == static_cast<ssize_t>(sizeof(cf)) ? CAN_FRAME_SIZE : -1;
+                } else {
+                    sent = sendto(sockfd_, frame, CAN_FRAME_SIZE, 0,
+                                  (struct sockaddr*)&remoteAddr_,
+                                  sizeof(struct sockaddr_in));
+                }
                 if (sent == CAN_FRAME_SIZE) {
                     totalFramesSent++;
                 }
@@ -444,6 +498,7 @@ private:
     int freqHz_;
     int cyclePeriodUs_;
     struct sockaddr_in remoteAddr_{};
+    std::string canIf_;   // non-empty: SocketCAN interface instead of UDP
     ImuState state_;
     volatile bool running_ = true;
 };
@@ -464,6 +519,7 @@ static void printUsage(const char* prog) {
     printf("  -remote PORT     Remote UDP port (default: 8887)\n");
     printf("  -freq HZ         Streaming frequency (default: 500)\n");
     printf("  -base_id ID      CAN base ID in hex (default: 0x514)\n");
+    printf("  -can IFNAME      Send on a SocketCAN interface (e.g. vcan0, can0) instead of UDP\n");
     printf("  -h, --help       Show this help\n");
     printf("\nCAN frame layout (5 frames, 10 floats per cycle):\n");
     printf("  0x514: accX, accY          (g)\n");
@@ -480,6 +536,7 @@ int main(int argc, char* argv[]) {
     int remotePort = 8890;   // Shares with UdpServer 0 [2][3]
     int freqHz     = DEFAULT_FREQ_HZ;
     uint32_t baseCanId = DEFAULT_CAN_BASE_ID;
+    std::string canIf;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-local") == 0 && i + 1 < argc) {
@@ -503,6 +560,8 @@ int main(int argc, char* argv[]) {
         } else if (strcmp(argv[i], "-base_id") == 0 && i + 1 < argc) {
             baseCanId = static_cast<uint32_t>(
                 strtoul(argv[++i], nullptr, 0));
+        } else if (strcmp(argv[i], "-can") == 0 && i + 1 < argc) {
+            canIf = argv[++i];
         } else if (strcmp(argv[i], "-h") == 0 ||
                    strcmp(argv[i], "--help") == 0) {
             printUsage(argv[0]);
@@ -517,7 +576,7 @@ int main(int argc, char* argv[]) {
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
 
-    ImuSimulator sim(localPort, remotePort, baseCanId, freqHz);
+    ImuSimulator sim(localPort, remotePort, baseCanId, freqHz, canIf);
     g_simulator = &sim;
 
     if (!sim.init()) return 1;

@@ -1,5 +1,6 @@
 #include "CANAPI.h"
 #include "CanBus.h"
+#include "SocketCanTransport.h"
 #include "UdpCanTransport.h"
 #include "common/Config.h"
 #include <chrono>
@@ -9,6 +10,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #define HAL_HANDLE_ERROR -1098
 #define HAL_CAN_SEND_PERIOD_STOP_REPEATING -1
@@ -73,8 +75,8 @@ std::mutex canHandlesMutex;
 
 namespace hal {
 namespace init {
-// Build the transport for one bus from config/config.yaml.  Phase 1 of the
-// CAN-over-SPI plan supports the UDP bridge only; SocketCAN follows in phase 2.
+// Build the transport for one bus from config/config.yaml: "udp" (E810 bridge)
+// or "socketcan" (HAT channel can0/can1, or vcanN for hardware-free tests).
 static std::unique_ptr<CanTransport> makeTransport(int busId) {
     const auto &can = Config::instance().can();
     std::string transport = can.transport;
@@ -93,8 +95,29 @@ static std::unique_ptr<CanTransport> makeTransport(int busId) {
         return std::make_unique<UdpCanTransport>(busId, udp.serverIp, static_cast<uint16_t>(localPort),
                                                  remoteIp, static_cast<uint16_t>(remotePort));
     }
-    throw std::runtime_error("CAN bus " + std::to_string(busId) + ": transport '" + transport +
-                             "' is not available in this build (only 'udp' until phase 2)");
+    if (transport == "socketcan") {
+        std::string iface = "can" + std::to_string(busId);
+        for (const auto &bus : can.buses) {
+            if (bus.id == busId && !bus.interface.empty()) {
+                iface = bus.interface;
+            }
+        }
+        // Receive only this bus's motor replies (device ID + 0x10) and 0x7FF parameter
+        // responses, so a bus shared with the IMU never queues IMU frames here.
+        std::vector<uint32_t> accept;
+        if (can.rxFilter) {
+            const int maxDev = Config::instance().motor().maxCanDevice;
+            const int lo = (busId == 0) ? 1 : maxDev;
+            const int hi = (busId == 0) ? maxDev - 1 : CanBus::MAX_DEVICE_ID;
+            for (int d = lo; d <= hi; d++) {
+                accept.push_back(static_cast<uint32_t>(d) + 0x10);
+            }
+            accept.push_back(0x7FF);
+        }
+        return std::make_unique<SocketCanTransport>(busId, iface, accept);
+    }
+    throw std::runtime_error("CAN bus " + std::to_string(busId) + ": unknown transport '" + transport +
+                             "' (expected udp or socketcan)");
 }
 
 void InitializeCANAPI(int instanceId) {

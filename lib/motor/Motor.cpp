@@ -225,6 +225,7 @@ void Motor::callback(const uint8_t *msg, size_t size) {
     // Auto-detect response type from data content
     ParamResult paramResult = parseMotorParamData(data);
     if (paramResult.valid) {
+        m_paramsReceived.fetch_add(1, std::memory_order_relaxed);
         setTempParam(paramResult.rid, paramResult.value);
         if (m_paramCache) {
             const size_t idx = static_cast<size_t>(m_deviceId - 1);

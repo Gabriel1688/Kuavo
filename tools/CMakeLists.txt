@@ -135,3 +135,22 @@ target_link_libraries(
         pthread
         rt
 )
+
+# Hardware-free SocketCAN transport check on a vcan interface (see file header).
+add_executable(
+        test_socketcan_transport
+        test_socketcan_transport.cpp
+)
+target_include_directories(
+        test_socketcan_transport
+        PRIVATE
+        ${PROJECT_SOURCE_DIR}/lib
+        ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+        test_socketcan_transport
+        PRIVATE
+        framework
+        pthread
+        rt
+)

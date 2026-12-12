@@ -4,6 +4,7 @@
 #include "common/Config.h"
 #include "ds/DriverStation.h"
 #include "motor/Motor.h"
+#include "motor/CanBus.h"
 #include "robot/ControlledSubsystemBase.h"
 #include "robot/RobotBase.h"
 #include "spdlog/sinks/rotating_file_sink.h"// For size-based rotation
@@ -23,6 +24,7 @@ Legged::Legged(int baseId,
     : baseId(baseId), m_shm(shm), m_staging(staging) {
     // Compute joint index offset: left leg = 0, right leg = MOTORS_PER_GROUP
     m_groupOffset = (baseId == 1) ? 0 : mercury::MOTORS_PER_GROUP;
+    m_bus = &CanBus::getInstance(baseId == 1 ? 0 : 1);
 
     // Reset the pose estimate to the field's bottom-left corner with the turret
     // facing in the target's general direction. This is relatively close to the
@@ -94,6 +96,14 @@ void Legged::controllerPeriodic() {
         SPDLOG_WARN("[{}] controllerPeriodic: producer heartbeat stale ({}ms), disabling motors.",
                     getName(), hb_age_ns / 1'000'000ULL);
         disableAllMotorsOnce(HEARTBEAT_STALE);
+        return;
+    }
+
+    // CAN bus off (reported by SocketCAN error frames): nothing can reach the
+    // motors and no feedback can arrive, so fail safe exactly like a stale
+    // heartbeat. Recovery needs an operator re-enable, as for every other fault.
+    if (m_bus && m_bus->state() == CanBus::State::BUS_OFF) {
+        disableAllMotorsOnce(CAN_BUS_OFF);  // logs once; the bus-state transition is logged by CanBus
         return;
     }
 
@@ -389,6 +399,8 @@ static const char* disableReasonString(int reason) {
             return "emergency_stop active";
         case Legged::CMD_WRITE_IDX_INVALID:
             return "invalid cmd_write_idx";
+        case Legged::CAN_BUS_OFF:
+            return "CAN bus off";
         default:
             return "unknown";
     }

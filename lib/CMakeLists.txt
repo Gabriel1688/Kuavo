@@ -54,6 +54,7 @@ add_library(framework
         motor/Motor.cpp
         motor/CanBus.cpp
         motor/UdpCanTransport.cpp
+        motor/SocketCanTransport.cpp
 
         mqtt/Wrapper.cpp
         mqtt/MqttClient.cpp

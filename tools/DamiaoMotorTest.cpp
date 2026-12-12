@@ -602,10 +602,12 @@ bool DamiaoMotorTest::stackWaitFeedback(uint16_t id, uint64_t timeoutMs, const s
     auto& motor = it->second;
     uint64_t start = mercury::get_monotonic_ns();
     uint64_t deadline = start + timeoutMs * 1'000'000ULL;
-    uint64_t prev = motor->getFeedbacksReceived();
+    // Register reads/writes answer with a parameter frame, everything else with state feedback.
+    const bool param = (cmdType == "get" || cmdType == "write");
+    uint64_t prev = param ? motor->getParamsReceived() : motor->getFeedbacksReceived();
 
     while (mercury::get_monotonic_ns() < deadline) {
-        uint64_t count = motor->getFeedbacksReceived();
+        uint64_t count = param ? motor->getParamsReceived() : motor->getFeedbacksReceived();
         if (count > prev) {
             uint64_t latency = (mercury::get_monotonic_ns() - start) / 1000ULL;
             recordLatency(cmdType, latency);

@@ -62,7 +62,8 @@ public:
         SHM_LIFECYCLE_NOT_RUNNING,
         HEARTBEAT_STALE,
         EMERGENCY_STOP_ACTIVE,
-        CMD_WRITE_IDX_INVALID
+        CMD_WRITE_IDX_INVALID,
+        CAN_BUS_OFF
     };
 
     /**
@@ -256,6 +257,7 @@ private:
     int m_groupOffset = 0;  // Joint index offset: 0 for left, 6 for right
     std::chrono::steady_clock::time_point m_lastCheckTime{};
     std::vector<bool> m_motorResponsive;
+    class CanBus* m_bus = nullptr;  // the bus this leg's motors live on (0 = left, 1 = right)
     uint64_t m_paramQueryCycle = 0;  // Round-robin counter for parameter queries
 
     // Cross-process shared memory pointers (owned by Robot, not by Legged).

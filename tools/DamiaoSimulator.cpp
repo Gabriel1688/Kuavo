@@ -33,7 +33,12 @@
 #include <netinet/in.h>
 #include <sstream>
 #include <string>
+#include <cerrno>
 #include <sys/epoll.h>
+#include <linux/can.h>
+#include <linux/can/raw.h>
+#include <net/if.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
@@ -181,8 +186,9 @@ enum class CommandType {
 class DamiaoMultiSimulator {
 public:
     DamiaoMultiSimulator(int localPort, int remotePort,
-                         const std::vector<uint16_t>& motorIds)
-        : localPort_(localPort), remotePort_(remotePort) {
+                         const std::vector<uint16_t>& motorIds,
+                         std::string canIf = "")
+        : localPort_(localPort), remotePort_(remotePort), canIf_(std::move(canIf)) {
 
         if (motorIds.size() > MAX_MOTORS) {
             std::cerr << "Error: max " << MAX_MOTORS
@@ -212,7 +218,57 @@ public:
     // ========================================================
     // Socket Initialization [1]
     // ========================================================
+    /** SocketCAN mode (-can IFNAME): talk to Kuavo over a real or virtual CAN interface. */
+    bool initCan() {
+        sockfd_ = socket(PF_CAN, SOCK_RAW, CAN_RAW);
+        if (sockfd_ < 0) {
+            std::cerr << "Error creating CAN socket: " << strerror(errno) << std::endl;
+            return false;
+        }
+        struct ifreq ifr;
+        memset(&ifr, 0, sizeof(ifr));
+        strncpy(ifr.ifr_name, canIf_.c_str(), IFNAMSIZ - 1);
+        if (ioctl(sockfd_, SIOCGIFINDEX, &ifr) < 0) {
+            std::cerr << "CAN interface " << canIf_ << " not found: " << strerror(errno) << std::endl;
+            close(sockfd_);
+            sockfd_ = -1;
+            return false;
+        }
+        // Only motor commands reach the simulator: direct IDs, mode offsets (+0x100/+0x200/+0x300) and 0x7FF.
+        std::vector<struct can_filter> filters;
+        for (auto& [id, motor] : motors_) {
+            for (uint32_t off : {0u, 0x100u, 0x200u, 0x300u}) {
+                struct can_filter f;
+                f.can_id = id + off;
+                f.can_mask = CAN_SFF_MASK | CAN_EFF_FLAG | CAN_RTR_FLAG;
+                filters.push_back(f);
+            }
+        }
+        struct can_filter bcast;
+        bcast.can_id = 0x7FF;
+        bcast.can_mask = CAN_SFF_MASK | CAN_EFF_FLAG | CAN_RTR_FLAG;
+        filters.push_back(bcast);
+        setsockopt(sockfd_, SOL_CAN_RAW, CAN_RAW_FILTER, filters.data(),
+                   static_cast<socklen_t>(filters.size() * sizeof(struct can_filter)));
+        int off = 0;
+        setsockopt(sockfd_, SOL_CAN_RAW, CAN_RAW_RECV_OWN_MSGS, &off, sizeof(off));
+        struct sockaddr_can addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.can_family = AF_CAN;
+        addr.can_ifindex = ifr.ifr_ifindex;
+        if (bind(sockfd_, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+            std::cerr << "Error binding CAN socket to " << canIf_ << ": " << strerror(errno) << std::endl;
+            close(sockfd_);
+            sockfd_ = -1;
+            return false;
+        }
+        fcntl(sockfd_, F_SETFL, O_NONBLOCK);
+        SPDLOG_INFO("Multi-motor simulator initialized: motors=[{}] socketcan=[{}]", motors_.size(), canIf_);
+        return true;
+    }
+
     bool init() {
+        if (!canIf_.empty()) return initCan();
         sockfd_ = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (sockfd_ < 0) {
             std::cerr << "Error creating socket" << std::endl;
@@ -268,8 +324,20 @@ public:
                     uint8_t msg[CAN_FRAME_SIZE];
                     memset(msg, 0, CAN_FRAME_SIZE);
 
-                    ssize_t numBytes = recvfrom(sockfd_, msg, CAN_FRAME_SIZE, 0,
-                                                NULL, NULL);
+                    ssize_t numBytes;
+                    if (!canIf_.empty()) {
+                        // SocketCAN: repack the kernel frame into the 13-byte wire layout the parser expects.
+                        struct can_frame cf;
+                        numBytes = read(sockfd_, &cf, sizeof(cf));
+                        if (numBytes == static_cast<ssize_t>(sizeof(cf))) {
+                            msg[0] = 0x08;
+                            set_can_id(msg, cf.can_id & CAN_SFF_MASK);
+                            memcpy(&msg[5], cf.data, 8);
+                            numBytes = CAN_FRAME_SIZE;
+                        }
+                    } else {
+                        numBytes = recvfrom(sockfd_, msg, CAN_FRAME_SIZE, 0, NULL, NULL);
+                    }
                     if (numBytes < 1) {
                         if (numBytes == 0) isConnected = false;
                         break;
@@ -290,6 +358,7 @@ private:
     int localPort_;
     int remotePort_;
     struct sockaddr_in remoteAddr_;
+    std::string canIf_;   // non-empty: SocketCAN interface instead of UDP
 
     // Motor instances keyed by CAN ID
     std::map<uint16_t, MotorState> motors_;
@@ -685,6 +754,17 @@ private:
     // ========================================================
 
     void sendResponse(const uint8_t* data, size_t len) {
+        if (!canIf_.empty()) {
+            struct can_frame cf;
+            memset(&cf, 0, sizeof(cf));
+            cf.can_id = extract_can_id(data) & CAN_SFF_MASK;
+            cf.len = 8;
+            memcpy(cf.data, &data[5], 8);
+            if (write(sockfd_, &cf, sizeof(cf)) != static_cast<ssize_t>(sizeof(cf))) {
+                SPDLOG_WARN("CAN write failed: {}", strerror(errno));
+            }
+            return;
+        }
         sendto(sockfd_, data, len, 0,
                (struct sockaddr*)&remoteAddr_, sizeof(struct sockaddr_in));
     }
@@ -735,11 +815,13 @@ static void printUsage(const char* prog) {
               << " [-local port]"
               << " [-remote port]"
               << " [-ids id1,id2,...,id6]"
+              << " [-can IFNAME]"
               << "\n\nExamples:\n"
               << "  " << prog << " -ids 1\n"
               << "  " << prog << " -ids 1,2,3,4,5,6\n"
               << "  " << prog << " -ids 0x01,0x02,0x03 -mode imu\n"
               << "  " << prog << " -ids 1,2,3 -local 8886 -remote 8887\n"
+              << "  " << prog << " -ids 1,2,3,4,5,6 -can vcan0      (SocketCAN instead of UDP)\n"
               << std::endl;
 }
 
@@ -751,6 +833,7 @@ int main(int argc, char* argv[]) {
     int localPort        = 8886;   // [1]
     int remotePort       = 8887;   // [1]
     std::string idString = "1";    // Default: single motor with ID 1
+    std::string canIf;             // -can IFNAME: SocketCAN mode
     setupLogger();
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-local") == 0 && i + 1 < argc) {
@@ -767,6 +850,8 @@ int main(int argc, char* argv[]) {
             }
         } else if (strcmp(argv[i], "-ids") == 0 && i + 1 < argc) {
             idString = argv[++i];
+        } else if (strcmp(argv[i], "-can") == 0 && i + 1 < argc) {
+            canIf = argv[++i];
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             printUsage(argv[0]);
             return 0;
@@ -789,7 +874,7 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    DamiaoMultiSimulator sim(localPort, remotePort, motorIds);
+    DamiaoMultiSimulator sim(localPort, remotePort, motorIds, canIf);
 
     if (!sim.init()) return 1;
 

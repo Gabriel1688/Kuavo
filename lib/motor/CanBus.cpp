@@ -2,6 +2,8 @@
 #include "spdlog/fmt/ranges.h"
 #include "spdlog/spdlog.h"
 #include "utility/Utility.h"
+#include <linux/can.h>
+#include <linux/can/error.h>
 
 #include <array>
 #include <cerrno>
@@ -132,25 +134,23 @@ void CanBus::bindDevice(int deviceId) {
 void CanBus::dispatch(const CanMsg &msg) {
     if (msg.is_error) {
         m_rxErrorFrames.fetch_add(1, std::memory_order_relaxed);
+        updateStateFromErrorFrame(msg);
         return;
     }
     m_rxFrames.fetch_add(1, std::memory_order_relaxed);
     uint32_t FrameId = msg.id;
 
     // Parameter query response path (CAN ID 0x7FF, D[2] == 0x33 or 0x55).
-    // If the response is for a cached RID and we have the shared cache,
-    // store it directly and signal the pending reply so synchronous callers
-    // can unblock. Otherwise fall through to the normal Motor callback.
+    // D[0..1] carry the motor CAN ID (little-endian). Cached RIDs go to the
+    // shared MotorParamCache; every response is also delivered to the motor's
+    // subscriber so Motor::getParam() works for RIDs the cache does not hold,
+    // and any pending reply (keyed by the master ID = CAN ID + 0x10) is released.
     if (FrameId == 0x7ff && (msg.data[2] == 0x33 || msg.data[2] == 0x55)) {
-        if (m_paramCache == nullptr) {
-            static std::atomic<bool> warned = false;
-            if (!warned.exchange(true)) {
-                SPDLOG_WARN("CanBus[{}]: parameter response received but MotorParamCache is not set; falling through to Motor::callback()", m_busId);
-            }
-        } else {
-            const uint8_t motorId = msg.data[0];
-            const uint8_t rid = msg.data[3];
+        const uint16_t motorCanId = static_cast<uint16_t>(msg.data[0]) | (static_cast<uint16_t>(msg.data[1]) << 8);
+        const int32_t deviceId = static_cast<int32_t>(motorCanId);
+        const uint8_t rid = msg.data[3];
 
+        if (m_paramCache != nullptr) {
             double value;
             if ((7 <= rid && rid <= 10) || (13 <= rid && rid <= 16) || (35 <= rid && rid <= 36)) {
                 value = static_cast<double>(utility::uint8sToUint32(msg.data[4], msg.data[5], msg.data[6], msg.data[7]));
@@ -158,13 +158,11 @@ void CanBus::dispatch(const CanMsg &msg) {
                 const std::array<uint8_t, 4> floatBytes = {msg.data[4], msg.data[5], msg.data[6], msg.data[7]};
                 value = static_cast<double>(utility::uint8sToFloat(floatBytes));
             }
-
             constexpr uint8_t RID_BUS_VOLTAGE = 0x50;
             constexpr uint8_t RID_BUS_CURRENT = 0x51;
             constexpr uint8_t RID_REFLECTED_ROTOR_INERTIA = 0x52;
-
-            const size_t cacheIndex = static_cast<size_t>(motorId) - 1;
-            if (cacheIndex < mercury::MotorParamCache::NUM_MOTORS) {
+            const size_t cacheIndex = static_cast<size_t>(deviceId) - 1;
+            if (deviceId >= 1 && cacheIndex < mercury::MotorParamCache::NUM_MOTORS) {
                 if (rid == RID_BUS_VOLTAGE) {
                     m_paramCache->store_bus_voltage(cacheIndex, value);
                 } else if (rid == RID_BUS_CURRENT) {
@@ -173,32 +171,35 @@ void CanBus::dispatch(const CanMsg &msg) {
                     m_paramCache->store_reflected_rotor_inertia(cacheIndex, value);
                 }
             }
+            SPDLOG_TRACE("param-cache --> {:04x} motor={} rid={:02x} value={}", msg.id, deviceId, rid, value);
+        }
 
-            // Consume pending reply so getRegParam() can unblock even though
-            // the frame did not go through Motor::callback().
-            {
-                std::scoped_lock lock(m_frameIdsMutex);
-                auto itmap = m_frameIds.find(msg.data[0]);
-                if (itmap != m_frameIds.end()) {
-                    auto handle = itmap->second;
-                    m_frameIds.erase(itmap);
-                    {
-                        std::scoped_lock canLock(canHandlesMutex);
-                        if (m_canHandles) {
-                            auto canIt = m_canHandles->find(handle);
-                            if (canIt != m_canHandles->end()) {
-                                auto storage = canIt->second;
-                                storage->replyEvent.set();
-                            }
-                        }
+        // Release a synchronous waiter, if any.
+        {
+            std::scoped_lock lock(m_frameIdsMutex);
+            auto itmap = m_frameIds.find(deviceId + 0x10);
+            if (itmap != m_frameIds.end()) {
+                auto handle = itmap->second;
+                m_frameIds.erase(itmap);
+                std::scoped_lock canLock(canHandlesMutex);
+                if (m_canHandles) {
+                    auto canIt = m_canHandles->find(handle);
+                    if (canIt != m_canHandles->end()) {
+                        canIt->second->replyEvent.set();
                     }
                 }
             }
-
-            SPDLOG_TRACE("param-cache --> {:04x} : {:#04x} motor={} rid={:02x} value={}",
-                         msg.id, fmt::join(msg.data, msg.data + 8, " "), motorId, rid, value);
-            return;
         }
+
+        if (deviceId >= 0 && deviceId <= MAX_DEVICE_ID &&
+            m_subscriberActive[deviceId].load(std::memory_order_acquire)) {
+            auto handler = m_subscribers[deviceId].packetHandler;
+            auto handler_ctx = m_subscribers[deviceId].packetCtx;
+            if (handler) {
+                handler(handler_ctx, msg.data, 8);
+            }
+        }
+        return;
     }
 
     if (FrameId == 0x7ff) {
@@ -257,6 +258,34 @@ void CanBus::dispatch(const CanMsg &msg) {
         SPDLOG_TRACE("unsolicited --> {:04x} : {:#04x}", msg.id, fmt::join(msg.data, msg.data + 8, " "));
     } else {
         SPDLOG_TRACE("drop--> {:04x} : {:#04x}", msg.id, fmt::join(msg.data, msg.data + 8, " "));
+    }
+}
+
+// Map a SocketCAN error frame onto the bus state. Transitions are logged once.
+void CanBus::updateStateFromErrorFrame(const CanMsg &msg) {
+    State next = m_state.load(std::memory_order_relaxed);
+    if (msg.id & CAN_ERR_BUSOFF) {
+        next = State::BUS_OFF;
+    } else if (msg.id & CAN_ERR_RESTARTED) {
+        next = State::OK;
+    } else if (msg.id & CAN_ERR_CRTL) {
+        const uint8_t ctrl = msg.data[1];
+        if (ctrl & (CAN_ERR_CRTL_RX_PASSIVE | CAN_ERR_CRTL_TX_PASSIVE)) {
+            next = State::PASSIVE;
+        } else if (ctrl & (CAN_ERR_CRTL_RX_WARNING | CAN_ERR_CRTL_TX_WARNING)) {
+            next = State::WARNING;
+        } else if (ctrl & CAN_ERR_CRTL_ACTIVE) {
+            next = State::OK;
+        }
+    }
+    const State prev = m_state.exchange(next, std::memory_order_acq_rel);
+    if (prev != next) {
+        static const char *names[] = {"OK", "WARNING", "PASSIVE", "BUS_OFF"};
+        if (next > prev) {
+            SPDLOG_WARN("CanBus[{}] {}: bus state {} -> {}", m_busId, transportName(), names[static_cast<int>(prev)], names[static_cast<int>(next)]);
+        } else {
+            SPDLOG_INFO("CanBus[{}] {}: bus state {} -> {}", m_busId, transportName(), names[static_cast<int>(prev)], names[static_cast<int>(next)]);
+        }
     }
 }
 

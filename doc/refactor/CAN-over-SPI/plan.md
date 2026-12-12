@@ -299,6 +299,7 @@ Add `services/can-interfaces.service` (oneshot, `Before=` the robot service):
 ```bash
 ip link set can0 type can bitrate 1000000 restart-ms 100 berr-reporting on
 ip link set can0 txqueuelen 32
+sysctl -w net.core.rmem_max=2097152   # lets the 2 MiB SO_RCVBUF the transport asks for take effect
 ip link set up can0
 # same for can1
 ```
@@ -308,6 +309,8 @@ delivers error frames to `CAN_RAW_ERR_FILTER`. `restart-ms 100` lets the
 kernel auto-recover from bus-off; the app still disables the motors and
 waits for an operator re-enable, per `safty_handling.md`. `txqueuelen 32`
 bounds TX latency (the wiki's 65536 is for throughput demos, not control);
+The `rmem_max` line matters: the default 208 KiB receive buffer holds about
+240 frames, 200 ms of one bus, before the kernel drops; 2 MiB holds about 2 s.
 a cycle only ever queues 6 frames per bus.
 
 ### 5.3 Packages
@@ -683,7 +686,7 @@ SHM heartbeat gating are untouched, and bus-off disable is additive.
 |---|---|---|---|
 | 0 | **Baseline on UDP.** Record 30 min of round-trip p99, leg overruns and Composer staleness on today's E810 path. | Numbers recorded in `performance_tuning.md`. | none |
 | 1 | **Refactor on UDP** (phase 1): `CanTransport`, `CanBus`, 200 Hz constants. | Step 0 numbers reproduced within noise; simulators green. | revert the commit |
-| 2 | **vcan end-to-end** (phase 2): SocketCAN transport, filters, error handling, `-can` simulators. | 7.1 passes on a dev box and on the Pi. | none, no hardware involved |
+| 2 | **vcan end-to-end** (phase 2): SocketCAN transport, filters, error handling, `-can` simulators. **Done 2026-12-12 on the Pi.** | 7.1 passes on a dev box and on the Pi. | none, no hardware involved |
 | 2a | **Live-bus sniff with one CANBed** (7.6 item 1), listen-only, terminator off. | Measured bus load, IMU IDs and rate, bitrate and error-frame count recorded in `performance_tuning.md`. | unplug the board |
 | 2b | **Real-wire run with two CANBeds** (7.6 item 2): `Kuavo` on `slcan0`, `DamiaoSimulator -can slcan1`; then one real motor (7.6 item 3) and bus-off injection (7.6 item 4). | 7.1 criteria met on real wire; bus-off disables the leg and the operator re-enable flow works. | none, bench only |
 | 3 | **Pi bring-up without the robot** (phase 3 start): SPI on, overlays, udev, `can-interfaces.service`, `can-rt-tune.service`. | 7.2 loopback frames seen; both interfaces up; `mcp251xfd` IRQs counting only on CPU 3. | comment out the overlay lines, reboot |
@@ -704,7 +707,7 @@ scheduling change can never be confused with a transport change in the numbers.
 | Phase | Deliverable | Depends on |
 |---|---|---|
 | 1. Refactor | **Done 2026-12-12, awaiting approval to commit.** `CanTransport`, `UdpCanTransport`, `CanBus` rename, `can:` config block, per-second `[can]` counter log. 200 Hz constant change included. Verified on the Pi against the simulator services: 26 s run, both buses tx = rx (31,610 and 31,606 frames), zero send failures, zero staleness, clean SIGTERM exit. | nothing |
-| 2. SocketCAN | `SocketCanTransport`, `can:` config block with per-bus override, bus-state safety hook, `-can` flag in `DamiaoSimulator`, `test_socketcan_transport`, vcan end-to-end green. | 1 |
+| 2. SocketCAN | **Done 2026-12-12.** `SocketCanTransport` (filters, error frames, kernel timestamps), socketcan branch in the CANAPI factory, bus-state decoding and `CAN_BUS_OFF` leg disable, `-can IFNAME` in both simulators, `test_socketcan_transport`, parameter-response dispatch fix. Builds clean; UDP regression unchanged (tx = rx, zero failures). Verified on the Pi on `vcan0`/`vcan1`: transport test all green (2,400/2,400 frames, filters, timestamps), `Kuavo` with `transport: socketcan` against both simulators tx = rx (35,254 / 31,952), injected bus-off disabled only the right leg, clean exit. | 1 |
 | 3. Pi bring-up | HAT fitted, overlays, udev names, `can-interfaces.service`, `can-rt-tune.service`, `can-utils`, loopback test, one-motor test, mixed run, two-leg soak with numbers recorded. Legs on CAN, IMU still on E810 UDP. | 2, hardware |
 | 4. IMU code | `ImuReader` on `CanTransport`, constants fixed to 3 frames / 250 Hz, `ImuSimulator -can`, verified on `vcan0` shared with the left-leg simulator. IMU hardware untouched. | 2 |
 | 5. Cut-over | Scheduling map applied (section 6), IMU wired onto `can0` alongside the left leg and taken off the E810 DTU, `transport: socketcan` default for motors and IMU, shared-bus soak repeated, `installation.md` rewritten for the HAT. | 3, 4 |

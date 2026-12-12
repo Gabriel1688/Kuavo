@@ -87,6 +87,7 @@ public:
 
 private:
     void dispatch(const CanMsg &msg);
+    void updateStateFromErrorFrame(const CanMsg &msg);
     void run();
     static void *EntryOfThread(void *argv);
 
