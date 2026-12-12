@@ -89,6 +89,11 @@ add_executable(
         test_scheduling
         scheduling.cpp
 )
+target_include_directories(
+        test_scheduling
+        PRIVATE
+        ${PROJECT_SOURCE_DIR}/lib
+)
 
 target_link_libraries(
         test_scheduling

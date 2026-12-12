@@ -32,7 +32,7 @@ static constexpr int NUM_ACT_JOINT = 12;
 static constexpr int MOTORS_PER_GROUP = 6;
 static constexpr const char* SHM_NAME = "/mercury_robot_ipc";
 static constexpr uint32_t SHM_MAGIC = 0x4D455243; // "MERC"
-static constexpr uint32_t SHM_VERSION = 4;
+static constexpr uint32_t SHM_VERSION = 5;
 static constexpr uint64_t HEARTBEAT_STALE_NS = 100'000'000ULL;  // 100ms
 
 enum class ShmLifecycle : uint32_t {
@@ -350,6 +350,9 @@ struct SharedMemoryLayout {
 
     std::atomic<uint64_t> controller_heartbeat_ns{0};
     std::atomic<bool> emergency_stop{false};
+    // Set by the Mercury controller to request an immediate motor disable;
+    // mirrored into emergency_stop by Robot::robotPeriodic().
+    std::atomic<bool> controller_emergency_stop{false};
 
     uint16_t motor_can_ids[NUM_ACT_JOINT];
     uint32_t robot_id;
