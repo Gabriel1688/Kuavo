@@ -300,7 +300,7 @@ has no terminator at the far end, and set the logic-level jumper to 3.3 V.
 
 ### 5.2 Interface configuration
 
-Add `services/can-interfaces.service` (oneshot, `Before=` the robot service):
+`services/can-interfaces` and `services/can-interfaces.service` (oneshot, `Before=` the robot service) do this:
 
 ```bash
 ip link set can0 type can bitrate 1000000 restart-ms 100 berr-reporting on
@@ -661,6 +661,69 @@ Hardware rules for the bench:
 - The Zephyr board definition with the MCP2515 on its CAN driver is a
   cleaner base than Arduino if the slcan or motor-emulator firmware grows.
 
+### 7.7 Pre-HAT SPI rehearsal: a CANBed's MCP2515 as the Pi's own SPI CAN controller
+
+Option B for the two CANBed RP2040 boards. Hold the RP2040 in reset (RUN to
+ground) so its pins float, and drive the board's MCP2515 directly from the Pi
+header. The kernel's stock `mcp2515` overlay then brings the chip up as a
+SocketCAN interface through the `mcp251x` driver, so the Pi's SPI0 controller,
+a kernel SPI CAN driver with its threaded IRQ, the `can-rt-tune` pinning and
+`SocketCanTransport` are all exercised with real devices before the HAT exists.
+
+Wiring per board (7 wires plus RUN), Pi header pin numbers for SPI0:
+
+| CANBed net (RP2040 GPIO) | Pi SPI0 | Pi header |
+|---|---|---|
+| SCK (GPIO2) | SCLK | 23 |
+| MOSI (GPIO3) | MOSI | 19 |
+| MISO (GPIO4) | MISO | 21 |
+| CS (GPIO9) | CE0 for board 1, CE1 for board 2 | 24, 26 |
+| INT (GPIO11) | GPIO25 for board 1, GPIO24 for board 2 | 22, 18 |
+| 3V3, GND | 3V3, GND | 1, 6 |
+| RUN | GND (RP2040 held in reset) | |
+
+Check first, on Longan's Eagle files or with a meter: that these MCP2515 nets
+and RUN are reachable on the board's header; that the MCP2515 crystal is
+16 MHz (the overlay's `oscillator` must match and 1 Mbit/s needs it); that the
+board is the 3.3 V logic revision (V1.1). Terminator switch on when the board
+is one end of the bench bus, off when it taps the robot's bus.
+
+Boot config (`/boot/firmware/config.txt`), replacing the HAT lines of 5.1 for
+the duration of the rehearsal:
+
+```
+dtparam=spi=on
+dtoverlay=mcp2515,spi0-0,oscillator=16000000,interrupt=25
+dtoverlay=mcp2515,spi0-1,oscillator=16000000,interrupt=24
+```
+
+`services/99-kuavo-can.rules` names `spi0.0` → `can0` (motor) and `spi0.1` →
+`can1` (IMU) for this setup and `spi1.0` → `can1` for the HAT, so the same rule
+file serves both. `services/can-interfaces` and its unit bring both up at
+1 Mbit/s with `berr-reporting on` and `txqueuelen 32`.
+
+Bench, in order (`tools/can_rehearsal_bench.sh`):
+
+1. `check`: interfaces exist, driver is `mcp251x`, bitrate 1 Mbit/s, interrupt
+   lines registered, error counters zero.
+2. `listen`: ten seconds passive on both buses, nothing transmitted. The IMU
+   bus must show 0x515..0x517 at 250 frames per second each; the motor bus
+   must be silent until a command is sent.
+3. `imu`: the real IMU's frames decoded as the reader decodes them (gyro then
+   linear acceleration), to confirm the layout from `LPMS_IG2.csv` on live hardware.
+4. `motor`: `DamiaoMotorTest` in stack mode on one unloaded motor through the
+   full `CanBus` → `SocketCanTransport` path with a `socketcan` config copy;
+   asks before enabling motion. Then `Kuavo` with the same config and
+   `motors_per_leg: 1`, 7.3 criteria.
+5. Soak one motor plus the IMU for an hour and record the 7.4 numbers, with
+   the caveats below written next to them.
+
+What this rehearsal does not tell you: the HAT uses the `mcp251xfd` driver
+(direct TX from the xmit path, 2 KiB FIFO) where `mcp251x` transmits from a
+workqueue and has two receive buffers, so six motors at 2,400 frames per
+second would likely overrun it, and `can1` on the HAT sits on SPI1 (auxiliary,
+no DMA), which this setup never touches. Latency and CPU figures are indicative only.
+
 ## 8. Challenges and migration plan
 
 ### 8.1 Challenges
@@ -697,6 +760,7 @@ SHM heartbeat gating are untouched, and bus-off disable is additive.
 | 2 | **vcan end-to-end** (phase 2): SocketCAN transport, filters, error handling, `-can` simulators. **Done 2026-12-12 on the Pi.** | 7.1 passes on a dev box and on the Pi. | none, no hardware involved |
 | 2a | **Live-bus sniff with one CANBed** (7.6 item 1), listen-only, terminator off. | Measured bus load, IMU IDs and rate, bitrate and error-frame count recorded in `performance_tuning.md`. | unplug the board |
 | 2b | **Real-wire run with two CANBeds** (7.6 item 2): `Kuavo` on `slcan0`, `DamiaoSimulator -can slcan1`; then one real motor (7.6 item 3) and bus-off injection (7.6 item 4). | 7.1 criteria met on real wire; bus-off disables the leg and the operator re-enable flow works. | none, bench only |
+| 2c | **SPI rehearsal with the CANBed MCP2515 on the Pi's SPI0** (7.7): overlays, udev rule, `can-interfaces.service`, one real motor on `can0`, real IMU on `can1`. | `check`, `listen`, `imu`, `motor` steps pass; one-hour soak numbers recorded with the `mcp251x` caveats. | restore the boot config lines, unplug the boards |
 | 3 | **Pi bring-up without the robot** (phase 3 start): SPI on, overlays, udev, `can-interfaces.service`, `can-rt-tune.service`. | 7.2 loopback frames seen; both interfaces up; `mcp251xfd` IRQs counting only on CPU 3. | comment out the overlay lines, reboot |
 | 4 | **One motor on the bench** on a lab supply. | 7.3 passes; round-trip p99 under 1 ms. | none |
 | 5 | **Mixed run**: left leg on `can0`, right leg still on UDP through the E810 (per-bus `transport` override). 30 min on the stand, unloaded, then operator-enabled. | CAN leg equal or better than the UDP leg on round-trip p99 and overruns in the same run; `rx_over_errors` zero. | set bus 0 back to `udp`, re-plug its E810 |
@@ -706,7 +770,7 @@ SHM heartbeat gating are untouched, and bus-off disable is additive.
 | 9 | **Default flip and docs** (phase 5 end): `transport: socketcan` default everywhere, `installation.md` rewritten for the HAT. E810 units powered off but left wired for one week. | One week of normal operation without a CAN-related disable. | config flip, power the E810s back on |
 | 10 | **Removal** (phase 6): delete `UdpCanTransport`, `udp:` config, UDP simulator modes and services, `ImuCanFrame`; remove the E810 hardware. | Build and 7.1 green with UDP gone. | `git revert` of the single removal commit |
 
-Steps 1, 2, 2a, 2b and the phase 4 IMU code need no HAT and can proceed now (7.5, 7.6).
+Steps 1, 2, 2a, 2b, 2c and the phase 4 IMU code need no HAT and can proceed now (7.5 to 7.7).
 Steps 3 to 6 wait for the HAT. Step 7 deliberately follows step 6 so a
 scheduling change can never be confused with a transport change in the numbers.
 

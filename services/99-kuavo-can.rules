@@ -1,0 +1,8 @@
+# Stable CAN interface names by SPI device path, so a probe-order change can
+# never swap the legs. Install: sudo install -m 644 services/99-kuavo-can.rules /etc/udev/rules.d/
+#
+# Waveshare 2-CH CAN FD HAT Rev2.1, "A" mode:  CAN_0 on spi0.0 (left leg), CAN_1 on spi1.0 (right leg)
+# Pre-HAT rehearsal with two CANBed MCP2515:    board 1 on spi0.0 (left leg), board 2 on spi0.1 (right leg / IMU)
+SUBSYSTEM=="net", ACTION=="add", DEVPATH=="*/spi0.0/net/can*", NAME="can0"
+SUBSYSTEM=="net", ACTION=="add", DEVPATH=="*/spi1.0/net/can*", NAME="can1"
+SUBSYSTEM=="net", ACTION=="add", DEVPATH=="*/spi0.1/net/can*", NAME="can1"

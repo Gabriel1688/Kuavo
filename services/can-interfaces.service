@@ -1,0 +1,18 @@
+[Unit]
+Description=Bring up the Kuavo CAN interfaces (classic CAN, 1 Mbit/s)
+Documentation=https://github.com/cognition-x/Kuavo/blob/main/services/can-interfaces
+After=sys-subsystem-net-devices-can0.device
+Wants=sys-subsystem-net-devices-can0.device
+Before=Kuavo.service mercury-controller.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment="KUAVO_CAN_IFACES=can0 can1"
+Environment="KUAVO_CAN_BITRATE=1000000"
+Environment="KUAVO_CAN_TXQLEN=32"
+ExecStart=/usr/local/bin/can-interfaces
+ExecStop=/bin/sh -c 'for i in $KUAVO_CAN_IFACES; do ip link set down $i 2>/dev/null; done'
+
+[Install]
+WantedBy=multi-user.target
