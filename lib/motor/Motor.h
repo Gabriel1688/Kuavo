@@ -67,6 +67,9 @@ public:
         return m_lastMitParam;
     }
 
+    uint64_t getCommandsSent() const { return m_commandsSent.load(std::memory_order_relaxed); }
+    uint64_t getFeedbacksReceived() const { return m_feedbacksReceived.load(std::memory_order_relaxed); }
+
     uint64_t getLastUpdateTime() const {
         return m_lastUpdateTime.load(std::memory_order_acquire);
     }
@@ -132,6 +135,8 @@ private:
     MITParam m_lastMitParam{};
     uint64_t m_lastSendTimeNs{};  // CLOCK_MONOTONIC nanoseconds
     std::atomic<uint64_t> m_lastUpdateTime{};
+    std::atomic<uint64_t> m_commandsSent{0};       // frames handed to the CAN layer
+    std::atomic<uint64_t> m_feedbacksReceived{0};  // state feedback frames parsed
 
     // Motor feedback parameters  --reserved.
     // https://github.com/dmBots/motor-control-routine/blob/9137a5bdacc295ccd165ef6e7d06e649a517d096/

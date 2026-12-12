@@ -1,0 +1,14 @@
+# Basic regression script for DamiaoMotorTest.
+# Run with:
+#   DamiaoMotorTest direct --ids 1 --allow-motion --script tools/damiao_test_scripts/basic.txt
+# or
+#   DamiaoMotorTest stack --ids 1 --allow-motion --script tools/damiao_test_scripts/basic.txt
+
+enable 1
+status 1
+mit 1 q=0.1 v=0 t=0 kp=50 kd=1
+status 1
+get 1 7
+disable 1
+status 1
+report

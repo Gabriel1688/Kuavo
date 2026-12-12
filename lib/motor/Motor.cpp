@@ -155,9 +155,9 @@ void Motor::setMitControl(const MITParam &mit_param) {
         df.data[6] = static_cast<uint8_t>(((kd_uint & 0xF) << 4) | ((tau_uint >> 8) & 0xF));
         df.data[7] = static_cast<uint8_t>(tau_uint & 0xFF);
         // Fire-and-forget: motor state feedback arrives asynchronously via
-        // UdpServer → Motor::callback() → updateState().
-        // No prepareWait()/waitResponse() — a 200ms CV wait in a 400Hz
-        // (2.5ms) control loop caused system-wide stalls and emergency stops.
+        // CanBus → Motor::callback() → updateState().
+        // No prepareWait()/waitResponse() — a 200ms CV wait in a 200Hz
+        // (5ms) control loop caused system-wide stalls and emergency stops.
         sendMessage(df, 8, 0, false);
     }
 }
@@ -194,9 +194,9 @@ void Motor::getRegParam(int RID) {
     data.registerParam.cmd = 0x33;
     data.registerParam.reg_id = RID;
     // Fire-and-forget: response arrives asynchronously via
-    // UdpServer::dispatchMessage() → MotorParamCache (lock-free atomics).
+    // CanBus::dispatch() → MotorParamCache (lock-free atomics).
     // No prepareWait()/waitResponse() — avoids blocking setMitControl()
-    // in the 400 Hz leg thread which shares m_transactionMutex.
+    // in the 200 Hz leg thread which shares m_transactionMutex.
     sendMessage(data, 8, CMD_API_GET_MOTOR_PARAMETERS, false);
 }
 
@@ -241,6 +241,7 @@ void Motor::callback(const uint8_t *msg, size_t size) {
 
     StateResult stateResult = parseMotorStateData(data);
     if (stateResult.valid) {
+        m_feedbacksReceived.fetch_add(1, std::memory_order_relaxed);
         updateState(stateResult.state, stateResult.position, stateResult.velocity,
                     stateResult.torque, stateResult.t_mos, stateResult.t_rotor);
         return;
@@ -251,6 +252,7 @@ void Motor::callback(const uint8_t *msg, size_t size) {
 
 void Motor::sendMessage(dataframe_t &dataFrame, int len, int command_id, bool reply) {
     m_canHandle->writePacket(dataFrame.data, 8, command_id, reply);
+    m_commandsSent.fetch_add(1, std::memory_order_relaxed);
 }
 
 LimitParam Motor::getLimitParam(MotorType motor_type) {

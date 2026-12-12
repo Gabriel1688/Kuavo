@@ -1,0 +1,12 @@
+# Advanced direct-mode regression script.
+# Run with: DamiaoMotorTest direct --ids 1 --allow-motion --script tools/damiao_test_scripts/direct_advanced.txt
+
+enable 1
+status 1
+mit 1 q=0.1 v=0 t=0 kp=50 kd=1
+posvel 1 q=0.1 v=0.1 kp=30 kd=0.5
+vel 1 v=0.05 kd=0.5
+posforce 1 q=0.1 v=0.1 t=0 kp=0 kd=0
+get 1 7
+disable 1
+report

@@ -114,3 +114,24 @@ target_link_libraries(
         pthread
         rt
 )
+
+# Active Damiao motor test client: "direct" (raw CanBus frames) and "stack"
+# (Motor -> CAN -> CANAPI -> CanBus) modes. See tools/damiao_test_scripts/.
+add_executable(
+        DamiaoMotorTest
+        DamiaoMotorTest.cpp
+        damiao_frame_utils.h
+)
+target_include_directories(
+        DamiaoMotorTest
+        PRIVATE
+        ${PROJECT_SOURCE_DIR}/lib
+        ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+        DamiaoMotorTest
+        PRIVATE
+        framework
+        pthread
+        rt
+)
