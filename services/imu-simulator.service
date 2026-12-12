@@ -9,8 +9,8 @@ Type=simple
 # Environment= lines below or by dropping a file into
 # /etc/systemd/system/imu-simulator.service.d/.
 Environment="IMU_SIMULATOR=/usr/local/bin/ImuSimulator"
-Environment="IMU_SIMULATOR_FREQ=200"
-Environment="IMU_SIMULATOR_BASE=0x514"
+Environment="IMU_SIMULATOR_FREQ=250"
+Environment="IMU_SIMULATOR_BASE=0x515"
 Environment="IMU_SIMULATOR_LOCAL=8891"
 Environment="IMU_SIMULATOR_REMOTE=8890"
 ExecStart=/usr/local/bin/imu-simulator

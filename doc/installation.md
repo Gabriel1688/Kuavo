@@ -357,8 +357,8 @@ Environment="IMU_SIMULATOR=/home/<user>/work/Kuavo/cmake-build-debug/tools/ImuSi
 | Variable | Default | Meaning |
 |---|---|---|
 | `IMU_SIMULATOR` | `/usr/local/bin/ImuSimulator` | Path to the IMU simulator binary |
-| `IMU_SIMULATOR_FREQ` | `200` | Streaming frequency (Hz) |
-| `IMU_SIMULATOR_BASE` | `0x514` | CAN base ID (hex) |
+| `IMU_SIMULATOR_FREQ` | `250` | Streaming frequency (Hz) |
+| `IMU_SIMULATOR_BASE` | `0x515` | CAN base ID (hex) |
 | `IMU_SIMULATOR_LOCAL` | `8891` | Local UDP port bound by the simulator |
 | `IMU_SIMULATOR_REMOTE` | `8890` | Remote UDP port (ImuReader listens here) |
 
@@ -403,7 +403,7 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=/home/gabriel_wang/work/Kuavo/cmake-build-debug/tools/ImuSimulator -freq 200 -base_id 0x514 -local 8891 -remote 8890
+ExecStart=/home/gabriel_wang/work/Kuavo/cmake-build-debug/tools/ImuSimulator -freq 250 -base_id 0x515 -local 8891 -remote 8890
 Restart=on-failure
 RestartSec=2
 StandardOutput=journal

@@ -59,10 +59,14 @@ public:
                          FLOAT };
     // --- UDP ------------------------------------------------------------------
     struct Imu {
-        std::string serverIp;
-        int localPort = 0;
+        std::string transport = "udp";   // udp (E810 bridge) or socketcan (shared leg channel)
+        std::string interface = "can0";  // SocketCAN interface when transport is socketcan
+        std::string serverIp;            // UDP: local address to bind
+        int localPort = 0;               // UDP: local port the bridge sends to
         ImuType type = ImuType::FLOAT;
-        int baseId = 0x514;
+        int baseId = 0x515;              // first CAN ID of the sequence
+        int numFrames = 3;               // frames per measurement cycle
+        double rateHz = 250.0;           // measurement cycle rate
     };
 
     // --- Motor / Leg ----------------------------------------------------------

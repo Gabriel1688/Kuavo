@@ -1,55 +1,43 @@
 #pragma once
 
 #include "../../include/mercury_shm.h"
+#include "motor/CanTransport.h"
 #include <atomic>
 #include <cstdint>
+#include <memory>
+#include <pthread.h>
 #include <string>
 
 /**
- * LPMS-IG1 Sequential CAN reader (32-bit float mode).
+ * LPMS-IG1 sequential CAN reader (32-bit float mode).
  *
- * Spawns a dedicated thread that receives CAN-over-UDP frames from an
- * external CAN bridge, filters by the configured sequential CAN IDs, and
- * extracts two IEEE-754 float32 values per 8-byte CAN payload.
+ * A dedicated thread receives the IMU's CAN frames through a CanTransport
+ * (the E810 UDP bridge today, a SocketCAN channel shared with the left leg
+ * from the cut-over on), keeps the frames in [base_id, base_id + num_frames)
+ * and unpacks two IEEE-754 float32 values per 8-byte payload.
  *
- * After all 8 frames of a measurement cycle are received, the aggregated
- * data is published to a lock-free SourceDoubleBuffer<ImuStageData>.
+ * Device configuration as captured from the robot's IMU (test/LPMS_IG2.csv,
+ * 2026-12-12): 3 frames per cycle, 0x515 0x516 0x517 in that order, 250 Hz,
+ * channels Angular Velocity (3) then Linear Acceleration (3), two IEEE-754
+ * float32 values per 8-byte frame:
+ *   +0  (0x515)  gyro X   gyro Y
+ *   +1  (0x516)  gyro Z   acc X
+ *   +2  (0x517)  acc Y    acc Z
+ * The acceleration is the device's linear (gravity-compensated) output; the
+ * capture carries no gravity component. Values are passed on as transmitted.
+ * Further frames, if the device is ever configured to send them, are counted
+ * toward the cycle but not copied into ImuStageData.
  *
- * Base CAN ID = startId + (imuId - 1) * 8
- * Value mode = 32-bit floating point
- *  Start ID = 514h
- *  IMU ID = 1
- * Default frame layout (standard output, 8 frames, 16 floats):
- * CAN ID    Offset    Slot-0             Slot-1
- * 0x514      +0      accX   (g)         accY   (g)
- * 0x515      +1      accZ   (g)         eulerX (rad)   [roll]
- * 0x518      +2      eulerY (rad)       eulerZ (rad)   [pitch, yaw]
- * 0x519      +3      quatW              quatX
- * 0x51a      +4      quatY              quatZ
+ * config/config.yaml, imu: base_id, num_frames, rate_hz, transport, interface.
+ *
+ * After the last frame of a cycle the aggregated ImuStageData is published to
+ * a lock-free SourceDoubleBuffer, stamped with the kernel receive time of that
+ * frame when the transport provides one.
  */
-
 class ImuReader {
 public:
-    /// Maximum sequential frames (address space per IMU = 5).
-    static constexpr int kMaxFrames = 5;
-    /// Two float32 values per CAN frame.
-    static constexpr int kMaxFloats = kMaxFrames * 2;
-    /// IMU update rate in Hz; used for incremental angle integration.
-    static constexpr double kRateHz = 200.0;
-
-    // Named indices into the flat float array.
-    enum Idx : int {
-        ACC_X = 0,
-        ACC_Y = 1,
-        ACC_Z = 2,
-        EULER_X = 3,
-        EULER_Y = 4,
-        EULER_Z = 5, // roll, pitch, yaw
-        QUAT_W = 6,
-        QUAT_X = 7,
-        QUAT_Y = 8,
-        QUAT_Z = 9,
-    };
+    /// Upper bound on frames per cycle the reader accepts from config.
+    static constexpr int kMaxFrames = 8;
 
     ImuReader();
     ~ImuReader();
@@ -57,10 +45,10 @@ public:
     ImuReader(const ImuReader &) = delete;
     ImuReader &operator=(const ImuReader &) = delete;
 
-    /// Start the receiver thread.  Reads config from Config::instance().imu().
+    /// Open the transport and start the receiver thread. Reads Config::instance().imu().
     void start();
 
-    /// Signal the thread to stop and join it.
+    /// Signal the thread to stop, join it and close the transport.
     void shutdown();
 
     /// Inject the lock-free staging buffer before start().
@@ -68,15 +56,20 @@ public:
         m_stage.store(ptr, std::memory_order_release);
     }
 
+    // Counters for telemetry / soak tests.
+    uint64_t framesReceived() const { return m_framesReceived.load(std::memory_order_relaxed); }
+    uint64_t cyclesPublished() const { return m_cyclesPublished.load(std::memory_order_relaxed); }
+    uint64_t framesOutOfRange() const { return m_framesOutOfRange.load(std::memory_order_relaxed); }
+
 private:
     void run();
     static void *threadEntry(void *arg);
+    std::unique_ptr<CanTransport> makeTransport() const;
 
-    std::string m_serverIp;
-    int m_localPort{0};
-    int m_numFrames{kMaxFrames};
-    // TODO:: ImuType m_imuType{ImuType::LPMS_IG1};
-    int m_baseId;
+    uint32_t m_baseId{0x515};
+    int m_numFrames{3};
+    double m_rateHz{250.0};
+    std::unique_ptr<CanTransport> m_transport;
 
     // Thread
     pthread_t m_threadId{};
@@ -85,10 +78,14 @@ private:
 
     // Staging buffer (set before start(), cleared on detach; atomic so the
     // reader thread sees nullptr promptly after setStagingBuffer(nullptr)).
-    std::atomic<mercury::SourceDoubleBuffer<mercury::ImuStageData>*> m_stage{nullptr};
+    std::atomic<mercury::SourceDoubleBuffer<mercury::ImuStageData> *> m_stage{nullptr};
 
     // Per-cycle accumulator (accessed only by the reader thread)
     int m_frameCount{0};
     mercury::ImuStageData m_accumulator{};
     uint64_t m_sequence{0};
+
+    std::atomic<uint64_t> m_framesReceived{0};
+    std::atomic<uint64_t> m_cyclesPublished{0};
+    std::atomic<uint64_t> m_framesOutOfRange{0};
 };

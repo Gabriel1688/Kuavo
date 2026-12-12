@@ -54,12 +54,10 @@ The 7D state vector exposed to the Mercury Controller remains `[eulerX, eulerY, 
  *   Bit 8 (mag): DISABLED
  *   Bit 12 (euler): DISABLED
  *
- * CAN frame layout (5 frames × 2 float32 = 10 values per cycle):
- *   Frame 0x514: accX, accY          (g)
- *   Frame 0x515: accZ, gyroX         (g, dps)
- *   Frame 0x516: gyroY, gyroZ        (dps)
- *   Frame 0x517: quatW, quatX        (unitless)
- *   Frame 0x518: quatY, quatZ        (unitless)
+ * CAN frame layout (3 frames × 2 float32 = 6 values per cycle):
+ *   Frame 0x515: gyroX, gyroY       (angular velocity)
+ *   Frame 0x516: gyroZ, accX        (angular velocity, linear acceleration)
+ *   Frame 0x517: accY, accZ         (linear acceleration)
  *
  * CAN-over-UDP frame format (13 bytes, same as DamiaoSimulator [7]):
  *   Byte 0:    DLC (0x08)
@@ -106,11 +104,11 @@ using namespace std::chrono_literals;
 // ============================================================
 
 // Sequential CAN mode start ID — default 0x514 (1300 decimal) [1]
-static constexpr uint32_t DEFAULT_CAN_BASE_ID = 0x514;
+static constexpr uint32_t DEFAULT_CAN_BASE_ID = 0x515;
 
 // Reduced frame count: acc(3) + gyro(3) + quat(4) = 10 floats = 5 frames
 // Original was 8 frames for 16 floats [2]
-static constexpr int NUM_CAN_FRAMES = 5;
+static constexpr int NUM_CAN_FRAMES = 3;
 
 // 2 float32 values per CAN frame (32-bit precision mode) [1]
 static constexpr int FLOATS_PER_FRAME = 2;
@@ -122,7 +120,7 @@ static constexpr int TOTAL_FLOATS = NUM_CAN_FRAMES * FLOATS_PER_FRAME;
 static constexpr int CAN_FRAME_SIZE = 13;
 
 // Default streaming frequency [1]
-static constexpr int DEFAULT_FREQ_HZ = 500;
+static constexpr int DEFAULT_FREQ_HZ = 250;
 
 // Inter-frame delay: 250us between messages [7]
 // "std::this_thread::sleep_for(250us)" [7]
@@ -223,11 +221,12 @@ struct ImuState {
      * are NOT included [1].
      */
     void pack(float values[TOTAL_FLOATS]) const {
-        values[0] = accX;    values[1] = accY;     // Frame 0x514
-        values[2] = accZ;    values[3] = gyroX;    // Frame 0x515
-        values[4] = gyroY;   values[5] = gyroZ;    // Frame 0x516
-        values[6] = quatW;   values[7] = quatX;    // Frame 0x517
-        values[8] = quatY;   values[9] = quatZ;    // Frame 0x518
+        // Device channel order: angular velocity (3) then linear acceleration (3).
+        values[0] = gyroX;   values[1] = gyroY;    // Frame base+0 (0x515)
+        values[2] = gyroZ;   values[3] = accX;     // Frame base+1 (0x516)
+        values[4] = accY;    values[5] = accZ;     // Frame base+2 (0x517)
+        // The quaternion is still simulated for the state model but not
+        // transmitted: the device sends gyro + linear acc only, 3 frames per cycle.
     }
 };
 
@@ -316,15 +315,15 @@ public:
         remoteAddr_.sin_port = htons(remotePort_);
         remoteAddr_.sin_addr.s_addr = inet_addr("127.0.0.1");
 
-        printf("IMU Simulator (Reduced: Acc+Gyro+Quat)\n");
+        printf("IMU Simulator (angular velocity + linear acceleration, 3 frames)\n");
         printf("  CAN base ID:    0x%03X (range: 0x%03X - 0x%03X)\n",
                baseCanId_, baseCanId_, baseCanId_ + NUM_CAN_FRAMES - 1);
         printf("  Frequency:      %d Hz\n", freqHz_);
         printf("  Precision:      32-bit float\n");
         printf("  Frames/cycle:   %d (%d float32 values)\n",
                NUM_CAN_FRAMES, TOTAL_FLOATS);
-        printf("  Channels:       acc(3) + gyro(3) + quat(4)\n");
-        printf("  Disabled:       magnetometer, Euler angles\n");
+        printf("  Channels:       angular velocity(3) + linear acceleration(3)\n");
+        printf("  Disabled:       quaternion, magnetometer, Euler angles\n");
         printf("  Inter-frame:    %d us\n", INTER_FRAME_US);
         printf("  Local port:     %d\n", localPort_);
         printf("  Remote port:    %d\n", remotePort_);
@@ -361,7 +360,7 @@ public:
             sockfd_ = -1;
             return false;
         }
-        printf("IMU Simulator (Reduced: Acc+Gyro+Quat) on SocketCAN %s\n", canIf_.c_str());
+        printf("IMU Simulator (angular velocity + linear acceleration, 3 frames) on SocketCAN %s\n", canIf_.c_str());
         printf("  CAN base ID:    0x%03X (range: 0x%03X - 0x%03X)\n",
                baseCanId_, baseCanId_, baseCanId_ + NUM_CAN_FRAMES - 1);
         printf("  Frequency:      %d Hz\n\n", freqHz_);
@@ -513,19 +512,18 @@ static void signal_handler(int) {
 }
 
 static void printUsage(const char* prog) {
-    printf("LPMS-IG1 IMU Simulator (Reduced: Acc+Gyro+Quat)\n\n");
+    printf("LPMS-IG1 IMU Simulator (angular velocity + linear acceleration, 3 frames)\n\n");
     printf("Usage: %s [options]\n", prog);
-    printf("  -local PORT      Local UDP port (default: 8886)\n");
-    printf("  -remote PORT     Remote UDP port (default: 8887)\n");
-    printf("  -freq HZ         Streaming frequency (default: 500)\n");
-    printf("  -base_id ID      CAN base ID in hex (default: 0x514)\n");
+    printf("  -local PORT      Local UDP port (default: 8891)\n");
+    printf("  -remote PORT     Remote UDP port (default: 8890)\n");
+    printf("  -freq HZ         Streaming frequency (default: 250)\n");
+    printf("  -base_id ID      CAN base ID in hex (default: 0x515)\n");
     printf("  -can IFNAME      Send on a SocketCAN interface (e.g. vcan0, can0) instead of UDP\n");
     printf("  -h, --help       Show this help\n");
-    printf("\nCAN frame layout (5 frames, 10 floats per cycle):\n");
-    printf("  0x514: accX, accY          (g)\n");
-    printf("  0x515: accZ, gyroX         (g, dps)\n");
-    printf("  0x516: gyroY, gyroZ        (dps)\n");
-    printf("  0x517: quatW, quatX        (unitless)\n");
+    printf("\nCAN frame layout (3 frames, 6 floats per cycle):\n");
+    printf("  0x515: gyroX, gyroY   (angular velocity)\n");
+    printf("  0x516: gyroZ, accX    (angular velocity, linear acceleration)\n");
+    printf("  0x517: accY, accZ     (linear acceleration)\n");
     printf("  0x518: quatY, quatZ        (unitless)\n");
     printf("\nDisabled channels: magnetometer, Euler angles\n");
     printf("  Euler angles must be derived from quaternion on receiver\n");

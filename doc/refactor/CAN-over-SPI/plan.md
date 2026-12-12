@@ -1,4 +1,4 @@
-# Plan: CAN over SPI on the Raspberry Pi RT host
+| 4. IMU code | **Done 2026-12-12.** `ImuReader` on `CanTransport` (udp or socketcan from `imu:` config), device layout from the capture (0x515..0x517, 250 Hz, gyro then linear acc), `ImuSimulator` on the same layout with `-can`, dead duplicate `src/subsystems/ImuReader.*` removed. Verified on the Pi: IMU reader on `vcan0` shared with the left-leg simulator at exactly 250 cycles/s, zero out-of-range frames, zero drops, motor buses unaffected (tx = rx); UDP path unchanged. IMU hardware untouched. | 2 |# Plan: CAN over SPI on the Raspberry Pi RT host
 
 Branch: `kuavo_spi`. Written 2026-12-12, decisions confirmed 2026-12-12.
 
@@ -27,10 +27,14 @@ From the repo:
 - RX thread: epoll on the UDP socket, SCHED_FIFO 88, 128 KiB stack, 100 ms poll timeout.
 - Leg control loop is 200 Hz (5 ms). `PERIOD_NS` in `ControlledSubsystemBase.h` and
   `Composer.h` were moved from 2.5 ms to 5 ms on 2026-12-12 (uncommitted on `kuavo_spi`).
-- `ImuReader` (`lib/imu/ImuReader.cpp`) has its own UDP socket and parses the
-  same 13-byte frames. The hardware IMU sends 3 frames, CAN IDs 0x515, 0x516,
-  0x517, at 250 Hz. The code still carries older assumptions (`kMaxFrames = 5`,
-  `kRateHz = 200.0`, `imu.base_id: 0x514` in `config.yaml`); phase 4 aligns them.
+- `ImuReader` (`lib/imu/ImuReader.cpp`) now runs on `CanTransport`. The device
+  capture `test/LPMS_IG2.csv` (on the Pi, 133 s) shows 3 frames per cycle in
+  the fixed order 0x515, 0x516, 0x517 at a measured 250.0 Hz, two IEEE-754
+  float32 values per 8-byte frame, channels angular velocity (3) then linear
+  acceleration (3): 0x515 gyro X/Y, 0x516 gyro Z / acc X, 0x517 acc Y/Z. No
+  gravity component is present, so the acceleration is the device's
+  gravity-compensated output. An earlier capture (`LPMS_IG1.csv`) showed a
+  different device configuration (4 frames, int16 values); it is superseded.
 - Simulators (`tools/DamiaoSimulator.cpp`, `tools/imuSimulator.cpp`) speak the UDP wire format only.
 
 From the Pi (`ssh pi`):

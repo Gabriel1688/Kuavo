@@ -121,6 +121,14 @@ void Config::load(const std::string &yamlPath) {
         }
         if (imu["base_id"])
             m_imu.baseId = imu["base_id"].as<int>();
+        if (imu["num_frames"])
+            m_imu.numFrames = imu["num_frames"].as<int>();
+        if (imu["rate_hz"])
+            m_imu.rateHz = imu["rate_hz"].as<double>();
+        if (imu["transport"])
+            m_imu.transport = imu["transport"].as<std::string>();
+        if (imu["interface"])
+            m_imu.interface = imu["interface"].as<std::string>();
     }
     // ---- Motor ---------------------------------------------------------------
     if (root["motor"]) {
