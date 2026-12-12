@@ -1,7 +1,7 @@
 #include "Robot.h"
 #include "message.h"
 #include "motor/Motor.h"
-#include "motor/UdpServer.h"
+#include "motor/CanBus.h"
 #include "Test1.hpp"
 #include "spdlog/sinks/rotating_file_sink.h"// For size-based rotation
 #include "spdlog/sinks/stdout_color_sinks.h"
@@ -38,10 +38,10 @@ std::shared_ptr<MESSAGE> makeSubsystemMessage(uint8_t msgType) {
 
 void Robot::robotInit() {
 
-    // Wire the shared MotorParamCache into both UdpServer instances
+    // Wire the shared MotorParamCache into both CanBus instances
     // before any parameter queries are dispatched by robotPeriodic().
-    UdpServer::getInstance(0).setParamCache(&m_paramCache);
-    UdpServer::getInstance(1).setParamCache(&m_paramCache);
+    CanBus::getInstance(0).setParamCache(&m_paramCache);
+    CanBus::getInstance(1).setParamCache(&m_paramCache);
 
     // Attach to the producer's POSIX shared memory. The controller is managed
     // by the mercury-controller systemd service; poll until the SHM appears
@@ -142,12 +142,12 @@ Robot::~Robot() {
     // would still be accessing unmapped memory.
     detachSharedMemory();
 
-    // Stop UDP server threads before Robot members (Legged, MotorParamCache)
-    // are destroyed.  UdpServer instances are static singletons — their
+    // Stop CAN bus RX threads before Robot members (Legged, MotorParamCache)
+    // are destroyed.  CanBus instances are static singletons — their
     // static-destruction order relative to Robot is undefined, and their
     // receive threads reference subscribers owned by Legged.
-    UdpServer::getInstance(0).close();
-    UdpServer::getInstance(1).close();
+    CanBus::getInstance(0).close();
+    CanBus::getInstance(1).close();
 }
 
 void Robot::autonomousInit() {
@@ -242,6 +242,17 @@ void Robot::robotPeriodic() {
                 SPDLOG_ERROR("Mercury Controller heartbeat stale (>100ms) — emergency stop");
                 m_shm->emergency_stop.store(true, std::memory_order_release);
             }
+        }
+    }
+
+    // CAN bus health: frame counters once per second (100 Hz loop) so the
+    // transport can be watched in the log and in soak tests.
+    if (m_cycle % 100 == 0) {
+        for (int bus = 0; bus < 2; bus++) {
+            auto &b = CanBus::getInstance(bus);
+            SPDLOG_INFO("[can] bus{} {} tx={} rx={} txfail={} errframes={} state={}",
+                        bus, b.transportName(), b.txFrames(), b.rxFrames(), b.txFailures(),
+                        b.rxErrorFrames(), static_cast<int>(b.state()));
         }
     }
 

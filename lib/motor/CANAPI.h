@@ -41,25 +41,23 @@ struct CANFrameId {
     CANFrameId() : deviceId(0), forwardCANId(0), replyCANId(0), hanlde(0) {};
 };
 
-namespace {
-    struct Receives {
-        uint64_t lastTimeStamp;
-        uint8_t data[8];
-        uint8_t length;
-    };
+struct Receives {
+    uint64_t lastTimeStamp;
+    uint8_t data[8];
+    uint8_t length;
+};
 
-    struct CANStorage {
-        HAL_CANManufacturer manufacturer;
-        HAL_CANDeviceType deviceType;
-        uint8_t deviceId;
-        uint8_t masterId;    // reply frame id for Damiao protocol
-        std::mutex periodicSendsMutex;
-        std::mutex receivesMutex;
-        std::map<int32_t, Receives> receives;
-        std::map<int32_t, int32_t> periodicSends;
-        wpi::Event replyEvent{false, false};
-    };
-}// namespace
+struct CANStorage {
+    HAL_CANManufacturer manufacturer;
+    HAL_CANDeviceType deviceType;
+    uint8_t deviceId;
+    uint8_t masterId;    // reply frame id for Damiao protocol
+    std::mutex periodicSendsMutex;
+    std::mutex receivesMutex;
+    std::map<int32_t, Receives> receives;
+    std::map<int32_t, int32_t> periodicSends;
+    wpi::Event replyEvent{false, false};
+};
 
 /**
  * @defgroup hal_canapi CAN API Functions

@@ -4,7 +4,6 @@
 #include "common/Config.h"
 #include "ds/DriverStation.h"
 #include "motor/Motor.h"
-#include "motor/UdpServer.h"
 #include "robot/ControlledSubsystemBase.h"
 #include "robot/RobotBase.h"
 #include "spdlog/sinks/rotating_file_sink.h"// For size-based rotation
@@ -60,7 +59,7 @@ void Legged::controllerPeriodic() {
     // even if the munmap has already reclaimed the underlying pages.
     auto* shm = m_shm.load(std::memory_order_acquire);
 
-    // SHM lifecycle validation (every 2.5ms / 400Hz)
+    // SHM lifecycle validation (every 5ms / 200Hz)
     if (!shm) {
         SPDLOG_TRACE("[{}] controllerPeriodic: SHM not attached, skipping.", getName());
         return;
@@ -249,7 +248,7 @@ void Legged::updateState(TCallback &callback) {
 
 void Legged::robotPeriodic() {
     // 7.1: Lightweight supervisory-only: no motor I/O, no MIT commands.
-    // Motor control (setMitControl, getMotorStatus) moved to controllerPeriodic() at 400Hz.
+    // Motor control (setMitControl, getMotorStatus) moved to controllerPeriodic() at 200Hz.
     SPDLOG_TRACE("[{}] Leg robotPeriodic is called.", baseId == 1 ? "Left" : "Right");
 
     // 7.2-7.3: Parameter query round-robin at 10Hz (every 10th call)

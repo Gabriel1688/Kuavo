@@ -1,5 +1,5 @@
 #include "CAN.h"
-#include "UdpServer.h"
+#include "CanBus.h"
 #include "common/Config.h"
 #include "spdlog/spdlog.h"
 #include <atomic>
@@ -26,11 +26,11 @@ void CAN::registrateCallback(const int32_t deviceId, const client_observer_t<uin
     }
 
     if (deviceId < maxCanDevice) {
-        UdpServer::getInstance(0).subscribe(deviceId, observer);
-        UdpServer::getInstance(0).bindDevicesToServer(deviceId);
+        CanBus::getInstance(0).subscribe(deviceId, observer);
+        CanBus::getInstance(0).bindDevice(deviceId);
     } else {
-        UdpServer::getInstance(1).subscribe(deviceId, observer);
-        UdpServer::getInstance(1).bindDevicesToServer(deviceId);
+        CanBus::getInstance(1).subscribe(deviceId, observer);
+        CanBus::getInstance(1).bindDevice(deviceId);
     }
 }
 

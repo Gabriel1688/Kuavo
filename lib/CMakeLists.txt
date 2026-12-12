@@ -52,7 +52,8 @@ add_library(framework
         motor/CAN.cpp
         motor/CANAPI.cpp
         motor/Motor.cpp
-        motor/UdpServer.cpp
+        motor/CanBus.cpp
+        motor/UdpCanTransport.cpp
 
         mqtt/Wrapper.cpp
         mqtt/MqttClient.cpp

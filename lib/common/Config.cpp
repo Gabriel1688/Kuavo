@@ -88,6 +88,27 @@ void Config::load(const std::string &yamlPath) {
                 m_udp.clientIpRight = ci["right"].as<std::string>();
         }
     }
+    // ---- CAN transport -------------------------------------------------------
+    if (root["can"]) {
+        auto can = root["can"];
+        if (can["transport"])
+            m_can.transport = can["transport"].as<std::string>();
+        if (can["rx_filter"])
+            m_can.rxFilter = can["rx_filter"].as<bool>();
+        if (can["buses"]) {
+            for (auto it = can["buses"].begin(); it != can["buses"].end(); ++it) {
+                CanBusCfg bus;
+                auto node = *it;
+                if (node["id"])
+                    bus.id = node["id"].as<int>();
+                if (node["interface"])
+                    bus.interface = node["interface"].as<std::string>();
+                if (node["transport"])
+                    bus.transport = node["transport"].as<std::string>();
+                m_can.buses.push_back(bus);
+            }
+        }
+    }
     // ---- IMU -----------------------------------------------------------------
     if (root["imu"]) {
         auto imu = root["imu"];

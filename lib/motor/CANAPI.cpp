@@ -1,11 +1,14 @@
 #include "CANAPI.h"
-#include "UdpServer.h"
+#include "CanBus.h"
+#include "UdpCanTransport.h"
 #include "common/Config.h"
 #include <chrono>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
+#include <string>
 
 #define HAL_HANDLE_ERROR -1098
 #define HAL_CAN_SEND_PERIOD_STOP_REPEATING -1
@@ -66,17 +69,44 @@ class MAXSwerveModule {
 static std::map<HAL_CANHandle, std::shared_ptr<CANStorage>> *canHandles;
 std::mutex canHandlesMutex;
 
-//UdpServer *g_server;
-//static UdpServer *g_server;
 //static UnlimitedHandleResource<HAL_CANHandle, CANStorage, HAL_HandleEnum::CAN>*  canHandles;
 
 namespace hal {
 namespace init {
+// Build the transport for one bus from config/config.yaml.  Phase 1 of the
+// CAN-over-SPI plan supports the UDP bridge only; SocketCAN follows in phase 2.
+static std::unique_ptr<CanTransport> makeTransport(int busId) {
+    const auto &can = Config::instance().can();
+    std::string transport = can.transport;
+    for (const auto &bus : can.buses) {
+        if (bus.id == busId && !bus.transport.empty()) {
+            transport = bus.transport;  // per-bus override, used during the mixed-transport migration step
+        }
+    }
+
+    if (transport == "udp") {
+        const auto &udp = Config::instance().udp();
+        const int localPort = udp.baseLocalPort + busId * 2;
+        const int remotePort = udp.baseRemotePort + busId * 2;
+        // Bus 0 carries the devices below motor.max_can_device (left leg), bus 1 the rest.
+        const std::string &remoteIp = (busId == 0) ? udp.clientIpLeft : udp.clientIpRight;
+        return std::make_unique<UdpCanTransport>(busId, udp.serverIp, static_cast<uint16_t>(localPort),
+                                                 remoteIp, static_cast<uint16_t>(remotePort));
+    }
+    throw std::runtime_error("CAN bus " + std::to_string(busId) + ": transport '" + transport +
+                             "' is not available in this build (only 'udp' until phase 2)");
+}
+
 void InitializeCANAPI(int instanceId) {
     static std::map<HAL_CANHandle, std::shared_ptr<CANStorage>> cH;
     canHandles = &cH;
-    UdpServer::getInstance(instanceId).setCanHandles(canHandles);
-    UdpServer::getInstance(instanceId).start();
+    auto &bus = CanBus::getInstance(instanceId);
+    bus.setCanHandles(canHandles);
+    bus.start(makeTransport(instanceId));
+    if (!bus.isOpen()) {
+        throw std::runtime_error("CAN bus " + std::to_string(instanceId) + " failed to start on " +
+                                 std::string(bus.transportName()));
+    }
 }
 }// namespace init
 }// namespace hal
@@ -146,9 +176,9 @@ void HAL_WriteCANPacket(HAL_CANHandle handle, const uint8_t *data, int32_t lengt
     std::scoped_lock lock(can->periodicSendsMutex);
     can->periodicSends[apiId] = -1;
     if (can->deviceId < Config::instance().motor().maxCanDevice) {
-        UdpServer::getInstance(0).sendMsg(id, data, length, reply, status);
+        CanBus::getInstance(0).sendMsg(id, data, length, reply, status);
     } else {
-        UdpServer::getInstance(1).sendMsg(id, data, length, reply, status);
+        CanBus::getInstance(1).sendMsg(id, data, length, reply, status);
     }
     //TODO:: only wait for which reply. wpi::waitForObject(can->replyEvent.getHandle());
 }
@@ -166,9 +196,9 @@ void HAL_WriteCANPacketRepeating(HAL_CANHandle handle, const uint8_t *data,
 
     std::scoped_lock lock(can->periodicSendsMutex);
     if (can->deviceId < Config::instance().motor().maxCanDevice) {
-        UdpServer::getInstance(0).sendMsg(id, data, length, reply, status);
+        CanBus::getInstance(0).sendMsg(id, data, length, reply, status);
     } else {
-        UdpServer::getInstance(1).sendMsg(id, data, length, reply, status);
+        CanBus::getInstance(1).sendMsg(id, data, length, reply, status);
     }
     can->periodicSends[apiId] = repeatMs;
 }
@@ -185,9 +215,9 @@ void HAL_StopCANPacketRepeating(HAL_CANHandle handle, int32_t apiId, int32_t *st
 
     std::scoped_lock lock(can->periodicSendsMutex);
     if (can->deviceId < Config::instance().motor().maxCanDevice) {
-        UdpServer::getInstance(0).sendMsg(id, nullptr, HAL_CAN_SEND_PERIOD_STOP_REPEATING, reply, status);
+        CanBus::getInstance(0).sendMsg(id, nullptr, HAL_CAN_SEND_PERIOD_STOP_REPEATING, reply, status);
     } else {
-        UdpServer::getInstance(1).sendMsg(id, nullptr, HAL_CAN_SEND_PERIOD_STOP_REPEATING, reply, status);
+        CanBus::getInstance(1).sendMsg(id, nullptr, HAL_CAN_SEND_PERIOD_STOP_REPEATING, reply, status);
     }
 
     can->periodicSends[apiId] = -1;
@@ -209,9 +239,9 @@ void HAL_ReadCANPacketNew(HAL_CANHandle handle, int32_t apiId, uint8_t *data,
     //Note:: need to work in the async mode rather than sync mode.
     //How to store the incoming data to receives?
     if (can->deviceId < Config::instance().motor().maxCanDevice) {
-        UdpServer::getInstance(0).sendMsg(messageId, nullptr, HAL_CAN_SEND_PERIOD_STOP_REPEATING, reply, status);
+        CanBus::getInstance(0).sendMsg(messageId, nullptr, HAL_CAN_SEND_PERIOD_STOP_REPEATING, reply, status);
     } else {
-        UdpServer::getInstance(1).sendMsg(messageId, nullptr, HAL_CAN_SEND_PERIOD_STOP_REPEATING, reply, status);
+        CanBus::getInstance(1).sendMsg(messageId, nullptr, HAL_CAN_SEND_PERIOD_STOP_REPEATING, reply, status);
     }
     wpi::waitForObject(can->replyEvent.getHandle());
 

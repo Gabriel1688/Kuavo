@@ -12,7 +12,6 @@
 #include <vector>
 
 // Forward declarations
-class UdpServer;
 class Motor;
 
 namespace mercury {

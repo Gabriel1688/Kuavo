@@ -30,6 +30,20 @@ udp:
     left: 127.0.0.1           # hardware: 192.168.4.101
     right: 127.0.0.1          # hardware: 192.168.4.103
 
+# --- CAN transport ---
+# How the two motor buses reach the motors.  "udp" is the EByte E810 DTU bridge
+# configured in the udp: block above; "socketcan" (phase 2 of the CAN-over-SPI
+# plan) talks to the Waveshare 2-CH CAN FD HAT through the interfaces below.
+# A bus may carry its own transport: key to override the global one during migration.
+can:
+  transport: udp
+  rx_filter: true
+  buses:
+    - id: 0                   # left leg, HAT CAN_0 (SPI0)
+      interface: can0
+    - id: 1                   # right leg, HAT CAN_1 (SPI1)
+      interface: can1
+
 # --- IMU Interface ---
 imu:
   server_ip: 127.0.0.1

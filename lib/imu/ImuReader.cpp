@@ -13,7 +13,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-// The CAN-over-UDP bridge uses the same frame format as UdpServer:
+// The CAN-over-UDP bridge uses the same frame format as UdpCanTransport:
 //   [1B header] [4B CAN-ID big-endian] [8B payload]
 // Total = 13 bytes per frame.
 #pragma pack(push, 1)

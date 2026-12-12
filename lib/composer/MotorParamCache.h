@@ -4,8 +4,8 @@
  * @brief Atomic cache for slow-changing motor parameters (bus voltage,
  *        bus current, reflected rotor inertia).
  *
- * Written at ~10 Hz by UdpServer parameter-response callbacks.
- * Read at 400 Hz by the Composer thread via memory_order_acquire.
+ * Written at ~10 Hz by CanBus parameter-response callbacks.
+ * Read at 200 Hz by the Composer thread via memory_order_acquire.
  */
 
 #include <atomic>
@@ -33,7 +33,7 @@ public:
         return reflected_rotor_inertia_[idx].load(std::memory_order_acquire);
     }
 
-    // ── Mutators (UdpServer callback writes) ────────────────────────
+    // ── Mutators (CanBus callback writes) ────────────────────────
 
     void store_bus_voltage(size_t idx, double val) {
         bus_voltage_[idx].store(val, std::memory_order_release);

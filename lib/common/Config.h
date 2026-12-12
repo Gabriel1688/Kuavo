@@ -42,6 +42,19 @@ public:
         std::string clientIpRight;
     };
 
+    // --- CAN transport ---------------------------------------------------------
+    struct CanBusCfg {
+        int id = 0;                 // 0 = left leg bus, 1 = right leg bus
+        std::string interface;      // SocketCAN interface name (phase 2), e.g. "can0"
+        std::string transport;      // optional per-bus override of Can::transport
+    };
+
+    struct Can {
+        std::string transport = "udp";  // udp | socketcan
+        std::vector<CanBusCfg> buses;
+        bool rxFilter = true;           // CAN_RAW_FILTER on device reply IDs + 0x7FF (phase 2)
+    };
+
     enum class ImuType { INT,
                          FLOAT };
     // --- UDP ------------------------------------------------------------------
@@ -101,6 +114,8 @@ public:
 
     const Mqtt &mqtt() const { return m_mqtt; }
     const Udp &udp() const { return m_udp; }
+    Udp &udp() { return m_udp; }  // tools override the bridge addresses from the command line
+    const Can &can() const { return m_can; }
     const Imu &imu() const { return m_imu; }
     const Motor &motor() const { return m_motor; }
     const Logger &logger() const { return m_logger; }
@@ -119,6 +134,7 @@ private:
 
     Mqtt m_mqtt;
     Udp m_udp;
+    Can m_can;
     Imu m_imu;
     Motor m_motor;
     Logger m_logger;
