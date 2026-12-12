@@ -80,13 +80,16 @@ bool SocketCanTransport::open() {
         SPDLOG_WARN("CanBus[{}] {}: SO_TIMESTAMPNS failed, using host receive time: {}", m_busId, m_ifname, strerror(errno));
     }
 
-    // Absorb bursts if the RX thread is held off: ask for 2 MiB; the kernel clamps
-    // to net.core.rmem_max (208 KiB by default, about 240 frames), so the
-    // effective size is logged and rmem_max is raised in can-interfaces.service.
-    int rcvbuf = 2 * 1024 * 1024;
-    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+    // Receive buffer stays at the kernel default (208 KiB, about 240 frames or
+    // 200 ms of one bus). Feedback older than the 100 ms staleness threshold is
+    // useless for control, so a stalled consumer should show up as drops, not as
+    // seconds of old data. SO_RXQ_OVFL makes the kernel report the drop count.
+    int rcvbuf = 0;
     socklen_t optlen = sizeof(rcvbuf);
     getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, &optlen);
+    if (setsockopt(fd, SOL_SOCKET, SO_RXQ_OVFL, &on, sizeof(on)) < 0) {
+        SPDLOG_WARN("CanBus[{}] {}: SO_RXQ_OVFL failed, receive drops will not be counted: {}", m_busId, m_ifname, strerror(errno));
+    }
 
     struct sockaddr_can addr{};
     addr.can_family = AF_CAN;
@@ -148,7 +151,7 @@ int SocketCanTransport::recv(CanMsg *out, int max) {
         struct iovec iov{};
         iov.iov_base = &frame;
         iov.iov_len = sizeof(frame);
-        alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(struct timespec))];
+        alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(struct timespec)) + CMSG_SPACE(sizeof(uint32_t))];
         struct msghdr mh{};
         mh.msg_iov = &iov;
         mh.msg_iovlen = 1;
@@ -178,6 +181,15 @@ int SocketCanTransport::recv(CanMsg *out, int max) {
                 std::memcpy(&ts, CMSG_DATA(c), sizeof(ts));
                 const int64_t t = static_cast<int64_t>(ts.tv_sec) * 1'000'000'000LL + ts.tv_nsec + realToMono;
                 m.rx_ns = t > 0 ? static_cast<uint64_t>(t) : static_cast<uint64_t>(mono_ns);
+            } else if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SO_RXQ_OVFL) {
+                uint32_t dropped;  // cumulative count of frames the kernel dropped on this socket
+                std::memcpy(&dropped, CMSG_DATA(c), sizeof(dropped));
+                if (dropped != m_rxDropped.load(std::memory_order_relaxed)) {
+                    m_rxDropped.store(dropped, std::memory_order_relaxed);
+                    if ((m_dropLogs++ % 100) == 0) {
+                        SPDLOG_WARN("CanBus[{}] {}: kernel dropped frames, receive queue overflow (total {})", m_busId, m_ifname, dropped);
+                    }
+                }
             }
         }
 

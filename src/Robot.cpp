@@ -250,9 +250,9 @@ void Robot::robotPeriodic() {
     if (m_cycle % 100 == 0) {
         for (int bus = 0; bus < 2; bus++) {
             auto &b = CanBus::getInstance(bus);
-            SPDLOG_INFO("[can] bus{} {} tx={} rx={} txfail={} errframes={} state={}",
+            SPDLOG_INFO("[can] bus{} {} tx={} rx={} txfail={} rxdrop={} errframes={} state={}",
                         bus, b.transportName(), b.txFrames(), b.rxFrames(), b.txFailures(),
-                        b.rxErrorFrames(), static_cast<int>(b.state()));
+                        b.rxDropped(), b.rxErrorFrames(), static_cast<int>(b.state()));
         }
     }
 

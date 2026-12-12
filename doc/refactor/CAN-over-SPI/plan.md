@@ -176,8 +176,10 @@ public:
 - `CAN_RAW_ERR_FILTER` with `CAN_ERR_BUSOFF | CAN_ERR_CRTL | CAN_ERR_RESTARTED`
   so bus-off is observable in the app, not just in `dmesg`. Needs
   `berr-reporting on` on the interface (section 5.2).
-- `SO_TIMESTAMPNS` and `recvmmsg()` to drain all pending frames per wake-up
+- `SO_TIMESTAMPNS` and `recvmsg()` to drain all pending frames per wake-up
   with kernel receive timestamps. This replaces today's ms-resolution timestamps.
+- Receive queue left at the kernel default; `SO_RXQ_OVFL` exposes kernel drops
+  as a per-bus counter instead of hiding a stalled consumer behind a large buffer.
 - `O_NONBLOCK`; `send()` reports `ENOBUFS` through a per-bus atomic counter
   and a rate-limited warning rather than blocking the 200 Hz thread.
 - `CAN_RAW_RECV_OWN_MSGS` off, loopback off, classic frames only
@@ -299,7 +301,6 @@ Add `services/can-interfaces.service` (oneshot, `Before=` the robot service):
 ```bash
 ip link set can0 type can bitrate 1000000 restart-ms 100 berr-reporting on
 ip link set can0 txqueuelen 32
-sysctl -w net.core.rmem_max=2097152   # lets the 2 MiB SO_RCVBUF the transport asks for take effect
 ip link set up can0
 # same for can1
 ```
@@ -309,8 +310,11 @@ delivers error frames to `CAN_RAW_ERR_FILTER`. `restart-ms 100` lets the
 kernel auto-recover from bus-off; the app still disables the motors and
 waits for an operator re-enable, per `safty_handling.md`. `txqueuelen 32`
 bounds TX latency (the wiki's 65536 is for throughput demos, not control);
-The `rmem_max` line matters: the default 208 KiB receive buffer holds about
-240 frames, 200 ms of one bus, before the kernel drops; 2 MiB holds about 2 s.
+The socket receive queue stays at the kernel default (208 KiB, about 240
+frames or 200 ms of one bus). Feedback older than the 100 ms staleness
+threshold is useless for control, so a stalled consumer must show up as drops:
+the transport enables `SO_RXQ_OVFL`, counts kernel drops and reports them as
+`rxdrop` in the once-per-second `[can]` log line.
 a cycle only ever queues 6 frames per bus.
 
 ### 5.3 Packages

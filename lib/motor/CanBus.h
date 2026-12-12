@@ -84,6 +84,7 @@ public:
     uint64_t txFrames() const { return m_txFrames.load(std::memory_order_relaxed); }
     uint64_t txFailures() const { return m_txFailures.load(std::memory_order_relaxed); }
     uint64_t rxErrorFrames() const { return m_rxErrorFrames.load(std::memory_order_relaxed); }
+    uint64_t rxDropped() const { return m_transport ? m_transport->rxDropped() : 0; }
 
 private:
     void dispatch(const CanMsg &msg);

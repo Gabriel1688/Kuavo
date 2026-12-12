@@ -14,6 +14,7 @@
  *   4. 2400 frames (one leg-second of traffic) all arrive, in order, while the
  *      receiver drains between 5 ms chunks as the RX thread does
  *   5. a synthetic error frame is reported as CanMsg::is_error (informational on vcan)
+ *   6. a receiver that never drains loses frames and the kernel drop count is exposed
  * Exit code 0 on success, 1 on any failed check.
  */
 
@@ -169,6 +170,32 @@ int main(int argc, char **argv) {
         bool seen = false;
         for (int i = 0; i < n; i++) seen = seen || (rx[i].is_error && (rx[i].id & CAN_ERR_BUSOFF));
         printf("     write=%zd received=%d error_seen=%d (informational: vcan may not loop back error frames)\n", w, n, seen);
+    }
+
+    // 6. drop visibility: a receiver that never drains must report kernel drops
+    printf("6. receive-queue overflow is counted\n");
+    {
+        SocketCanTransport lazy(8, ifname, {0x21});
+        check(lazy.open(), "open a third transport accepting only 0x21");
+        const int kFlood = 1000;  // well above the ~240 frames the default 208 KiB queue holds
+        for (int i = 0; i < kFlood; i++) {
+            int tries = 0;
+            while (!sniffer.send(mk(0x21, static_cast<uint8_t>(i))) && tries++ < 1000) usleep(100);
+        }
+        usleep(50 * 1000);
+        int lazyGot = 0, k;
+        while ((k = waitRecv(lazy, rx, 64, 100)) > 0) lazyGot += k;
+        // The kernel attaches the drop count to the next frame it manages to queue,
+        // so one more frame after draining carries the total for the flood.
+        sniffer.send(mk(0x21, 0xEE));
+        k = waitRecv(lazy, rx, 1, 200);
+        const int accounted = lazyGot + (k > 0 ? 1 : 0);
+        printf("     flooded=%d received=%d kernel_dropped=%llu\n", kFlood, lazyGot,
+               static_cast<unsigned long long>(lazy.rxDropped()));
+        check(lazyGot < kFlood, "a receiver that does not drain loses frames (queue bounded by design)");
+        check(lazy.rxDropped() > 0, "the kernel drop count is reported through rxDropped()");
+        check(accounted + static_cast<int>(lazy.rxDropped()) == kFlood + 1, "received + dropped accounts for every frame");
+        lazy.close();
     }
 
     motor.close();

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CanTransport.h"
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -16,6 +17,8 @@
  *   CanMsg::is_error frames (needs `berr-reporting on` on the interface).
  * - Kernel receive timestamps (SO_TIMESTAMPNS), converted to CLOCK_MONOTONIC
  *   so they compare directly with mercury::get_monotonic_ns().
+ * - Receive queue at the kernel default size; overflow drops are counted via
+ *   SO_RXQ_OVFL and exposed through rxDropped() rather than hidden by a big buffer.
  * - Non-blocking: send() never waits; a full txqueue is reported as failure.
  * - Kernel loopback stays on (other local sockets see our frames; the filter
  *   drops what they do not want); receiving our own frames is off.
@@ -37,8 +40,10 @@ public:
     int recv(CanMsg *out, int max) override;
     const char *name() const override { return m_ifname.c_str(); }
 
-    /// Counter of frames refused by the kernel (ENOBUFS/EAGAIN), for telemetry.
+    /// Frames refused by the kernel on send (ENOBUFS/EAGAIN).
     uint64_t sendErrors() const { return m_sendErrors; }
+    /// Frames the kernel dropped because this socket's receive queue was full (SO_RXQ_OVFL).
+    uint64_t rxDropped() const override { return m_rxDropped.load(std::memory_order_relaxed); }
 
 private:
     int m_busId;
@@ -46,4 +51,6 @@ private:
     std::vector<uint32_t> m_acceptIds;
     int m_fd = -1;
     uint64_t m_sendErrors = 0;
+    std::atomic<uint32_t> m_rxDropped{0};
+    uint64_t m_dropLogs = 0;
 };

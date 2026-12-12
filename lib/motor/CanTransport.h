@@ -44,4 +44,7 @@ public:
 
     /// Short human-readable identity for logs, e.g. "udp:8887->127.0.0.1:8886" or "can0".
     virtual const char *name() const = 0;
+
+    /// Frames the kernel dropped on receive because the consumer fell behind; 0 if unknown.
+    virtual uint64_t rxDropped() const { return 0; }
 };
