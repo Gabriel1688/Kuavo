@@ -11,6 +11,9 @@
 #   IMU_SIMULATOR_BASE  CAN base ID in hex (default: 0x515)
 #   IMU_SIMULATOR_LOCAL local UDP port to bind (default: 8891)
 #   IMU_SIMULATOR_REMOTE remote UDP port to send feedback to (default: 8890)
+#   IMU_SIMULATOR_REPLAY optional full capture CSV to replay instead of the built-in
+#                        2 s device sample compiled into the binary (default: unset)
+#   IMU_SIMULATOR_CAN    SocketCAN interface instead of UDP (default: empty = UDP)
 #
 # The systemd unit file imu-simulator.service installs this wrapper as
 # /usr/local/bin/imu-simulator and starts it automatically at boot.
@@ -22,10 +25,23 @@ FREQ="${IMU_SIMULATOR_FREQ:-250}"
 BASE="${IMU_SIMULATOR_BASE:-0x515}"
 LOCAL="${IMU_SIMULATOR_LOCAL:-8891}"
 REMOTE="${IMU_SIMULATOR_REMOTE:-8890}"
+REPLAY="${IMU_SIMULATOR_REPLAY:-}"
+CANIF="${IMU_SIMULATOR_CAN:-}"
 
 if [ ! -x "$BIN" ]; then
     echo "Error: IMU simulator binary not found or not executable: $BIN" >&2
     exit 1
 fi
 
-exec "$BIN" -freq "$FREQ" -base_id "$BASE" -local "$LOCAL" -remote "$REMOTE"
+ARGS=(-freq "$FREQ" -base_id "$BASE" -local "$LOCAL" -remote "$REMOTE")
+if [ -n "$REPLAY" ]; then
+    if [ -r "$REPLAY" ]; then
+        ARGS+=(-replay "$REPLAY")
+    else
+        echo "Warning: replay file $REPLAY not readable, using the built-in device sample" >&2
+    fi
+fi
+if [ -n "$CANIF" ]; then
+    ARGS+=(-can "$CANIF")
+fi
+exec "$BIN" "${ARGS[@]}"

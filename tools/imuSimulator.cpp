@@ -85,7 +85,12 @@ The 7D state vector exposed to the Mercury Controller remains `[eulerX, eulerY, 
 #include <cstdio>
 #include <cerrno>
 #include <cstring>
+#include <fstream>
+#include <sstream>
 #include <string>
+#include <vector>
+#include "imu_capture_sample.h"
+#include <algorithm>
 #include <csignal>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -263,6 +268,13 @@ static void build_can_frame(uint8_t frame[CAN_FRAME_SIZE],
 // IMU Simulator
 // ============================================================
 
+// One CAN frame from a device capture (test/LPMS_IG2.csv), replayed verbatim.
+struct ReplayFrame {
+    uint32_t id;
+    uint8_t len;
+    uint8_t data[8];
+};
+
 class ImuSimulator {
 public:
     ImuSimulator(int localPort, int remotePort,
@@ -278,6 +290,102 @@ public:
 
     ~ImuSimulator() {
         if (sockfd_ >= 0) close(sockfd_);
+    }
+
+    /**
+     * Default stream: the 2 s chunk of the real device capture compiled into
+     * tools/imu_capture_sample.h (500 cycles, 250 Hz), looped. No file needed
+     * at run time, so the service never depends on a capture being present.
+     */
+    void loadEmbeddedSample() {
+        replayCycles_.clear();
+        for (size_t c = 0; c < kImuCaptureSampleCycles; c++) {
+            std::vector<ReplayFrame> cycle;
+            for (int f = 0; f < NUM_CAN_FRAMES; f++) {
+                ReplayFrame fr{};
+                fr.id = baseCanId_ + static_cast<uint32_t>(f);
+                fr.len = 8;
+                memcpy(fr.data, &kImuCaptureSample[c][f * 2], 4);
+                memcpy(fr.data + 4, &kImuCaptureSample[c][f * 2 + 1], 4);
+                cycle.push_back(fr);
+            }
+            replayCycles_.push_back(cycle);
+        }
+        replayPath_ = "embedded capture sample";
+        printf("Replay: embedded device capture, %zu cycles (%.1f s at %d Hz), looped\n",
+               replayCycles_.size(), replayCycles_.size() / static_cast<double>(freqHz_), freqHz_);
+    }
+
+    /**
+     * Load a CAN capture (CSV as exported by the bus analyser: quoted fields,
+     * ID in column 6 like "0X515", DLC in column 8, hex payload in column 9)
+     * and replay its frames instead of the synthetic model. Frames are grouped
+     * into cycles starting at the lowest CAN ID in the file; the first partial
+     * cycle and a trailing partial cycle are dropped. The file is looped.
+     */
+    bool loadReplay(const std::string& path) {
+        std::ifstream in(path);
+        if (!in) {
+            fprintf(stderr, "Cannot open replay file %s\n", path.c_str());
+            return false;
+        }
+        std::vector<ReplayFrame> frames;
+        std::string line;
+        std::getline(in, line);  // header
+        while (std::getline(in, line)) {
+            std::vector<std::string> cols;
+            std::string cur;
+            bool inQuotes = false;
+            for (char ch : line) {
+                if (ch == '"') { inQuotes = !inQuotes; continue; }
+                if (ch == ',' && !inQuotes) { cols.push_back(cur); cur.clear(); continue; }
+                cur += ch;
+            }
+            cols.push_back(cur);
+            if (cols.size() < 9) continue;
+            ReplayFrame f{};
+            f.id = static_cast<uint32_t>(strtoul(cols[5].c_str(), nullptr, 16));
+            int dlc = atoi(cols[7].c_str());
+            if (dlc < 0 || dlc > 8) continue;
+            f.len = static_cast<uint8_t>(dlc);
+            std::istringstream hex(cols[8]);
+            std::string byte;
+            int i = 0;
+            while (i < f.len && hex >> byte) {
+                f.data[i++] = static_cast<uint8_t>(strtoul(byte.c_str(), nullptr, 16));
+            }
+            if (i != f.len) continue;
+            frames.push_back(f);
+        }
+        if (frames.empty()) {
+            fprintf(stderr, "No frames found in %s\n", path.c_str());
+            return false;
+        }
+        uint32_t startId = frames[0].id;
+        for (const auto& f : frames) startId = std::min(startId, f.id);
+        std::vector<ReplayFrame> cycle;
+        bool started = false;
+        for (const auto& f : frames) {
+            if (f.id == startId) {
+                if (started && !cycle.empty()) replayCycles_.push_back(cycle);
+                cycle.clear();
+                started = true;
+            }
+            if (started) cycle.push_back(f);
+        }
+        if (!replayCycles_.empty() && cycle.size() == replayCycles_.front().size()) {
+            replayCycles_.push_back(cycle);
+        }
+        if (replayCycles_.empty()) {
+            fprintf(stderr, "No complete cycles in %s\n", path.c_str());
+            return false;
+        }
+        replayPath_ = path;
+        baseCanId_ = startId;
+        printf("Replay: %s, %zu frames, %zu cycles of %zu frames, CAN IDs 0x%03X..0x%03X\n",
+               path.c_str(), frames.size(), replayCycles_.size(), replayCycles_.front().size(),
+               startId, startId + static_cast<uint32_t>(replayCycles_.front().size()) - 1);
+        return true;
     }
 
     /**
@@ -381,52 +489,44 @@ public:
      *   ~1000us remaining for computation + sleep
      */
     void run() {
-        printf("Streaming at %d Hz (Ctrl+C to stop)...\n\n", freqHz_);
+        printf("Streaming at %d Hz%s (Ctrl+C to stop)...\n\n", freqHz_,
+               replayCycles_.empty() ? " (synthetic model)" : " from device capture");
 
         uint64_t cycle = 0;
         uint64_t totalFramesSent = 0;
         auto startTime = std::chrono::steady_clock::now();
+        float values[TOTAL_FLOATS] = {0};
 
         while (running_) {
             auto cycleStart = std::chrono::steady_clock::now();
 
-            // Update sensor state
-            state_.update(cycle, static_cast<double>(freqHz_));
-
-            // Pack values: acc(3) + gyro(3) + quat(4) = 10 floats
-            float values[TOTAL_FLOATS];
-            state_.pack(values);
-
-            // Send 5 sequential CAN frames
-            for (int f = 0; f < NUM_CAN_FRAMES; f++) {
-                uint32_t canId = baseCanId_ + f;
-                float v0 = values[f * FLOATS_PER_FRAME];
-                float v1 = values[f * FLOATS_PER_FRAME + 1];
-
-                uint8_t frame[CAN_FRAME_SIZE];
-                build_can_frame(frame, canId, v0, v1);
-
-                ssize_t sent;
-                if (!canIf_.empty()) {
-                    struct can_frame cf;
-                    memset(&cf, 0, sizeof(cf));
-                    cf.can_id = canId & CAN_SFF_MASK;
-                    cf.len = 8;
-                    memcpy(cf.data, &frame[5], 8);
-                    sent = write(sockfd_, &cf, sizeof(cf)) == static_cast<ssize_t>(sizeof(cf)) ? CAN_FRAME_SIZE : -1;
-                } else {
-                    sent = sendto(sockfd_, frame, CAN_FRAME_SIZE, 0,
-                                  (struct sockaddr*)&remoteAddr_,
-                                  sizeof(struct sockaddr_in));
+            if (!replayCycles_.empty()) {
+                // Replay one captured cycle verbatim, looping over the file.
+                const auto& frames = replayCycles_[cycle % replayCycles_.size()];
+                for (size_t f = 0; f < frames.size(); f++) {
+                    if (sendFrame(frames[f].id, frames[f].data)) totalFramesSent++;
+                    if (f + 1 < frames.size()) {
+                        std::this_thread::sleep_for(std::chrono::microseconds(INTER_FRAME_US));
+                    }
                 }
-                if (sent == CAN_FRAME_SIZE) {
-                    totalFramesSent++;
+                // Decode the first three frames for the status print (gyro then acc).
+                for (size_t f = 0; f < frames.size() && f < NUM_CAN_FRAMES; f++) {
+                    memcpy(&values[f * 2], frames[f].data, 4);
+                    memcpy(&values[f * 2 + 1], frames[f].data + 4, 4);
                 }
+            } else {
+                // Synthetic model: update and pack gyro(3) + acc(3) = 6 floats
+                state_.update(cycle, static_cast<double>(freqHz_));
+                state_.pack(values);
 
-                // Inter-frame delay [7]
-                if (f < NUM_CAN_FRAMES - 1) {
-                    std::this_thread::sleep_for(
-                        std::chrono::microseconds(INTER_FRAME_US));
+                for (int f = 0; f < NUM_CAN_FRAMES; f++) {
+                    uint8_t payload[8];
+                    memcpy(payload, &values[f * FLOATS_PER_FRAME], 4);
+                    memcpy(payload + 4, &values[f * FLOATS_PER_FRAME + 1], 4);
+                    if (sendFrame(baseCanId_ + f, payload)) totalFramesSent++;
+                    if (f < NUM_CAN_FRAMES - 1) {
+                        std::this_thread::sleep_for(std::chrono::microseconds(INTER_FRAME_US));
+                    }
                 }
             }
 
@@ -437,29 +537,11 @@ public:
                 auto elapsed = std::chrono::steady_clock::now() - startTime;
                 double secs = std::chrono::duration<double>(elapsed).count();
 
-                // Compute Euler from quaternion for display only
-                // (NOT transmitted over CAN) [1]
-                float w = state_.quatW, x = state_.quatX;
-                float y = state_.quatY, z = state_.quatZ;
-                float roll  = std::atan2(2*(w*x + y*z), 1 - 2*(x*x + y*y))
-                              * 180.0f / M_PI;
-                float pitch = std::asin(std::max(-1.0f,
-                              std::min(1.0f, 2*(w*y - z*x))))
-                              * 180.0f / M_PI;
-                float yaw   = std::atan2(2*(w*z + x*y), 1 - 2*(y*y + z*z))
-                              * 180.0f / M_PI;
-
-                printf("  [%.1fs] cycles=%lu  frames=%lu  rate=%.1f Hz\n"
-                       "          acc=[%.3f, %.3f, %.3f] g\n"
-                       "          gyro=[%.2f, %.2f, %.2f] dps\n"
-                       "          quat=[%.4f, %.4f, %.4f, %.4f]\n"
-                       "          euler=[%.2f, %.2f, %.2f] deg (derived)\n",
+                printf("  [%.1fs] cycles=%lu  frames=%lu  rate=%.1f Hz%s\n"
+                       "          gyro=[%.4f, %.4f, %.4f]  acc=[%.4f, %.4f, %.4f]\n",
                        secs, cycle, totalFramesSent, cycle / secs,
-                       state_.accX, state_.accY, state_.accZ,
-                       state_.gyroX, state_.gyroY, state_.gyroZ,
-                       state_.quatW, state_.quatX,
-                       state_.quatY, state_.quatZ,
-                       roll, pitch, yaw);
+                       replayCycles_.empty() ? "" : " (replay)",
+                       values[0], values[1], values[2], values[3], values[4], values[5]);
             }
 
             // Sleep until next cycle
@@ -490,6 +572,27 @@ public:
     void stop() { running_ = false; }
 
 private:
+    /// Send one 8-byte CAN payload on the configured transport (UDP bridge format or SocketCAN).
+    bool sendFrame(uint32_t canId, const uint8_t payload[8]) {
+        if (!canIf_.empty()) {
+            struct can_frame cf;
+            memset(&cf, 0, sizeof(cf));
+            cf.can_id = canId & CAN_SFF_MASK;
+            cf.len = 8;
+            memcpy(cf.data, payload, 8);
+            return write(sockfd_, &cf, sizeof(cf)) == static_cast<ssize_t>(sizeof(cf));
+        }
+        uint8_t frame[CAN_FRAME_SIZE];
+        frame[0] = 0x08;
+        frame[1] = (canId >> 24) & 0xFF;
+        frame[2] = (canId >> 16) & 0xFF;
+        frame[3] = (canId >> 8) & 0xFF;
+        frame[4] = canId & 0xFF;
+        memcpy(&frame[5], payload, 8);
+        return sendto(sockfd_, frame, CAN_FRAME_SIZE, 0, (struct sockaddr*)&remoteAddr_,
+                      sizeof(struct sockaddr_in)) == CAN_FRAME_SIZE;
+    }
+
     int sockfd_ = -1;
     int localPort_;
     int remotePort_;
@@ -498,6 +601,8 @@ private:
     int cyclePeriodUs_;
     struct sockaddr_in remoteAddr_{};
     std::string canIf_;   // non-empty: SocketCAN interface instead of UDP
+    std::string replayPath_;
+    std::vector<std::vector<ReplayFrame>> replayCycles_;  // non-empty: replay instead of the model
     ImuState state_;
     volatile bool running_ = true;
 };
@@ -519,6 +624,8 @@ static void printUsage(const char* prog) {
     printf("  -freq HZ         Streaming frequency (default: 250)\n");
     printf("  -base_id ID      CAN base ID in hex (default: 0x515)\n");
     printf("  -can IFNAME      Send on a SocketCAN interface (e.g. vcan0, can0) instead of UDP\n");
+    printf("  -replay FILE     Replay a full bus-analyser CSV capture instead of the built-in 2 s sample\n");
+    printf("  -model           Stream the synthetic motion model instead of captured data\n");
     printf("  -h, --help       Show this help\n");
     printf("\nCAN frame layout (3 frames, 6 floats per cycle):\n");
     printf("  0x515: gyroX, gyroY   (angular velocity)\n");
@@ -535,6 +642,8 @@ int main(int argc, char* argv[]) {
     int freqHz     = DEFAULT_FREQ_HZ;
     uint32_t baseCanId = DEFAULT_CAN_BASE_ID;
     std::string canIf;
+    std::string replayPath;
+    bool useModel = false;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-local") == 0 && i + 1 < argc) {
@@ -560,6 +669,10 @@ int main(int argc, char* argv[]) {
                 strtoul(argv[++i], nullptr, 0));
         } else if (strcmp(argv[i], "-can") == 0 && i + 1 < argc) {
             canIf = argv[++i];
+        } else if (strcmp(argv[i], "-replay") == 0 && i + 1 < argc) {
+            replayPath = argv[++i];
+        } else if (strcmp(argv[i], "-model") == 0) {
+            useModel = true;
         } else if (strcmp(argv[i], "-h") == 0 ||
                    strcmp(argv[i], "--help") == 0) {
             printUsage(argv[0]);
@@ -577,6 +690,11 @@ int main(int argc, char* argv[]) {
     ImuSimulator sim(localPort, remotePort, baseCanId, freqHz, canIf);
     g_simulator = &sim;
 
+    if (!replayPath.empty()) {
+        if (!sim.loadReplay(replayPath)) return 1;
+    } else if (!useModel) {
+        sim.loadEmbeddedSample();  // default: real device data, no file dependency
+    }
     if (!sim.init()) return 1;
     sim.run();
 
