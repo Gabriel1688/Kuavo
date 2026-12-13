@@ -61,21 +61,6 @@ From the Waveshare wiki for the 2-CH CAN FD HAT (Rev2.1, April 2022 or later):
 - `dmesg` line "Detected MCP2518FD, but firmware specifies a MCP2517FD.
   Fixing up." is expected and harmless.
 
-From the Longan Labs wiki and the Zephyr board page for the two CANBed RP2040
-boards already on hand:
-
-- RP2040 driving an MCP2515 over SPI0 (SCK GPIO2, MOSI GPIO3, MISO GPIO4,
-  CS GPIO9, MCP2515 interrupt on GPIO11). CAN 2.0B up to 1 Mbit/s. The
-  MCP2515 crystal frequency is not published; `mcp_can` defaults to 16 MHz.
-- Transceiver listed as MCP2551 by Longan and SN65HVD230 by Zephyr (revision
-  dependent); both are standard ISO 11898 parts.
-- 9 to 28 V input, micro USB, DB9 (wired for OBD-II by default, pads must be
-  cut for the CAN Open pinout) or 4-pin terminal, Grove UART and I2C, and an
-  on-board 120 Ω terminator behind a physical switch.
-- Software: Arduino boards package (`Longan-RP2040`) and the `mcp_can`
-  library; a Zephyr board definition exists with the MCP2515 bound to the
-  CAN driver. No ready-made slcan or gs_usb firmware is offered.
-
 ## 3. Decisions (confirmed by the owner)
 
 ### 3.1 SocketCAN through the kernel `mcp251xfd` driver, not userspace spidev
@@ -660,55 +645,6 @@ Only these genuinely wait for the HAT: the SPI0 to SPI1 loopback (7.2), the
 one-motor bench on the HAT (7.3), the per-channel CPU cost of SPI1 versus
 SPI0, and bus-off on the real harness through the HAT.
 
-### 7.6 Bench with the two CANBed RP2040 boards
-
-Each CANBed becomes a USB CAN adapter on the Pi once its RP2040 runs an
-slcan sketch: the kernel's `slcan` module is present, and
-`slcand -o -c -s8 /dev/ttyACM0 slcan0` yields a SocketCAN interface at
-1 Mbit/s. The sketch is small on top of `mcp_can`: a handler on the GPIO11
-interrupt drains RXB0 and RXB1 and emits each frame as slcan text over USB
-CDC, parses `t` / `T` / `O` / `C` / `S8` / `L` from the host, and supports
-listen-only mode. Interrupt-driven RX is mandatory; the MCP2515 holds two
-frames and a polling loop drops traffic at 2,400 frames per second. Start
-with `CAN.begin(CAN_1000KBPS)` at the library's default 16 MHz clock and
-confirm against a known bus before trusting the crystal assumption.
-
-What they buy, in order of value:
-
-1. **Sniff the live robot bus now.** One board in listen-only mode tapped
-   onto a motor bus behind an E810. `candump` and `canbusload` give real
-   utilisation at 200 Hz, confirm the IMU IDs 0x515..0x517 and 250 Hz,
-   the real bitrate, and whether error frames already occur today.
-2. **Run the whole stack over real wire on one Pi.** Both boards as
-   `slcan0` and `slcan1` wired to each other. `Kuavo` on `slcan0` with
-   `transport: socketcan`, `DamiaoSimulator -can slcan1` on the other: real
-   arbitration, real 1 Mbit/s timing, real error states, before any HAT.
-3. **Bench one real motor early.** One board plus a Damiao motor on a lab
-   supply runs 7.3 functionally.
-4. **Real fault injection.** Shorting CAN_H to CAN_L or pulling the
-   connector gives genuine bus-off and error-passive; the 6.6 `slcan`
-   driver forwards error frames, so `CAN_BUS_OFF` is exercised on real conditions.
-5. **Later, a HAT test partner**: the far end for the 7.2 loopback, a
-   `cangen` load source, and if flashed as a Damiao emulator, a
-   hardware-in-the-loop motor for the HAT.
-
-What they cannot tell you: latency (USB full-speed polls every millisecond
-and slcan is text framed, so a round trip is several milliseconds and the
-7.4 targets are not measurable), receive timestamps (host arrival only), the
-Pi's SPI cost (the MCP2515 is behind the RP2040), and throughput headroom
-beyond what the two-buffer MCP2515 and the sketch can sustain.
-
-Hardware rules for the bench:
-
-- Terminator switch **off** when tapping the robot bus; the bus already has
-  its two terminators. On only when a CANBed is one end of a two-board bus.
-- Use the 4-pin terminal, not the DB9, which is wired for OBD-II by default.
-- The Zephyr board definition with the MCP2515 on its CAN driver is a
-  cleaner base than Arduino if the slcan or motor-emulator firmware grows.
-- Driving a CANBed's MCP2515 directly from the Pi's SPI header (RP2040 held in
-  reset) was considered and dropped on 2026-12-12: not all of the MCP2515 nets
-  are reachable by jumper wire on this board. The boards are USB adapters only.
-
 ## 8. Challenges and migration plan
 
 ### 8.1 Challenges
@@ -743,8 +679,6 @@ SHM heartbeat gating are untouched, and bus-off disable is additive.
 | 0 | **Baseline on UDP.** Record 30 min of round-trip p99, leg overruns and Composer staleness on today's E810 path. | Numbers recorded in `performance_tuning.md`. | none |
 | 1 | **Refactor on UDP** (phase 1): `CanTransport`, `CanBus`, 200 Hz constants. | Step 0 numbers reproduced within noise; simulators green. | revert the commit |
 | 2 | **vcan end-to-end** (phase 2): SocketCAN transport, filters, error handling, `-can` simulators. **Done 2026-12-12 on the Pi.** | 7.1 passes on a dev box and on the Pi. | none, no hardware involved |
-| 2a | **Live-bus sniff with one CANBed** (7.6 item 1), listen-only, terminator off. | Measured bus load, IMU IDs and rate, bitrate and error-frame count recorded in `performance_tuning.md`. | unplug the board |
-| 2b | **Real-wire run with two CANBeds** (7.6 item 2): `Kuavo` on `slcan0`, `DamiaoSimulator -can slcan1`; then one real motor (7.6 item 3) and bus-off injection (7.6 item 4). | 7.1 criteria met on real wire; bus-off disables the leg and the operator re-enable flow works. | none, bench only |
 | 3 | **Pi bring-up without the robot** (phase 3 start): SPI on, overlays, udev, `can-interfaces.service`, `can-rt-tune.service`. | 7.2 loopback frames seen; both interfaces up; `mcp251xfd` IRQs counting only on CPU 3. | comment out the overlay lines, reboot |
 | 4 | **One motor on the bench** on a lab supply. | 7.3 passes; round-trip p99 under 1 ms. | none |
 | 5 | **Mixed run**: left leg on `can0`, right leg still on UDP through the E810 (per-bus `transport` override). 30 min on the stand, unloaded, then operator-enabled. | CAN leg equal or better than the UDP leg on round-trip p99 and overruns in the same run; `rx_over_errors` zero. | set bus 0 back to `udp`, re-plug its E810 |
@@ -754,7 +688,7 @@ SHM heartbeat gating are untouched, and bus-off disable is additive.
 | 9 | **Default flip and docs** (phase 5 end): `transport: socketcan` default everywhere, `installation.md` rewritten for the HAT. E810 units powered off but left wired for one week. | One week of normal operation without a CAN-related disable. | config flip, power the E810s back on |
 | 10 | **Removal** (phase 6): delete `UdpCanTransport`, `udp:` config, UDP simulator modes and services, `ImuCanFrame`; remove the E810 hardware. | Build and 7.1 green with UDP gone. | `git revert` of the single removal commit |
 
-Steps 1, 2, 2a, 2b and the phase 4 IMU code need no HAT and can proceed now (7.5 and 7.6).
+Steps 1, 2 and the phase 4 IMU code need no HAT and can proceed now (7.5).
 Steps 3 to 6 wait for the HAT. Step 7 deliberately follows step 6 so a
 scheduling change can never be confused with a transport change in the numbers.
 
