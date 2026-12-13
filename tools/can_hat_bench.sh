@@ -1,28 +1,27 @@
-#!/bin/bash
-# Pre-HAT SPI rehearsal bench (plan section 7.7): two CANBed RP2040 boards with
-# their MCP2515 driven directly by the Pi's SPI0 (RP2040 held in reset), one
-# real Damiao motor on can0 and the real LPMS-IG1 on can1.
+grep -E "mcp251|spi" /proc/interrupts || echo "  no mcp251xfd interrupt registered"#!/bin/bash
+# HAT bring-up bench (plan sections 7.2 and 7.3): Waveshare 2-CH CAN FD HAT,
+# one real Damiao motor on can0 and the real LPMS-IG1 on the IMU interface.
 #
 # Nothing in here sends a frame to the motor until step 4, which you run by hand.
 #
-#   ./can_rehearsal_bench.sh check    interfaces, bitrate, driver, IRQ placement
-#   ./can_rehearsal_bench.sh listen   passive listen on both buses for 10 s (no transmit)
-#   ./can_rehearsal_bench.sh imu      10 s of the real IMU through Kuavo's ImuReader path (python decode)
-#   ./can_rehearsal_bench.sh motor    one-motor test with DamiaoMotorTest (asks before enabling motion)
+#   ./can_hat_bench.sh check    interfaces, bitrate, driver, IRQ placement
+#   ./can_hat_bench.sh listen   passive listen on both buses for 10 s (no transmit)
+#   ./can_hat_bench.sh imu      10 s of the real IMU through Kuavo's ImuReader path (python decode)
+#   ./can_hat_bench.sh motor    one-motor test with DamiaoMotorTest (asks before enabling motion)
 set -u
 ROOT=/home/gabriel/work/Kuavo
 BUILD=$ROOT/cmake-build-debug
 MOTOR_IF=${MOTOR_IF:-can0}
-IMU_IF=${IMU_IF:-can1}
+IMU_IF=${IMU_IF:-can0}   # IMU shares can0 with the left leg from phase 5
 SECS=${SECS:-10}
 
 check() {
     for ifc in $MOTOR_IF $IMU_IF; do
         echo "=== $ifc"
-        ip -details link show "$ifc" 2>/dev/null | grep -E "state|bitrate|can " || echo "  missing: check dtoverlay lines and the RUN pin of the CANBed"
+        ip -details link show "$ifc" 2>/dev/null | grep -E "state|bitrate|can " || echo "  missing: check the dtoverlay lines and the HAT seating"
         ethtool -i "$ifc" 2>/dev/null | grep -E "driver|bus-info"
     done
-    echo "=== SPI CAN interrupts (expect the mcp251x lines on CPU 3 after can-rt-tune):"
+    echo "=== SPI CAN interrupts (expect the mcp251xfd lines on CPU 3 after can-rt-tune):"
     grep -E "mcp251|spi" /proc/interrupts || echo "  no mcp251x interrupt registered"
     echo "=== rx/tx errors so far:"; ip -s link show "$MOTOR_IF" | tail -4; ip -s link show "$IMU_IF" | tail -4
 }
@@ -62,13 +61,13 @@ imu)    echo "=== real IMU on $IMU_IF for $SECS s (expect 750 frames/s, 250/s pe
 motor)
     echo "=== one real motor on $MOTOR_IF through the full stack (DamiaoMotorTest, stack mode)"
     echo "    config copy with transport socketcan and bus 0 on $MOTOR_IF:"
-    mkdir -p "$ROOT/rehearsal/config" "$ROOT/rehearsal/run"
+    mkdir -p "$ROOT/hat-bench/config" "$ROOT/hat-bench/run"
     sed -e 's/^  transport: udp$/  transport: socketcan/' -e "s/^      interface: can0$/      interface: $MOTOR_IF/" \
-        "$ROOT/config/config.yaml" > "$ROOT/rehearsal/config/config.yaml"
-    grep -n "transport: socketcan\|interface:" "$ROOT/rehearsal/config/config.yaml" | head -3
+        "$ROOT/config/config.yaml" > "$ROOT/hat-bench/config/config.yaml"
+    grep -n "transport: socketcan\|interface:" "$ROOT/hat-bench/config/config.yaml" | head -3
     read -r -p "    Motor 1 WILL be enabled and commanded (unloaded, on the bench)? type yes: " ok
     [ "$ok" = "yes" ] || { echo "aborted"; exit 1; }
-    cd "$ROOT/rehearsal/run" && "$BUILD/tools/DamiaoMotorTest" stack --ids 1 --allow-motion \
+    cd "$ROOT/hat-bench/run" && "$BUILD/tools/DamiaoMotorTest" stack --ids 1 --allow-motion \
         --script "$ROOT/tools/damiao_test_scripts/basic.txt" --config ../config/config.yaml
     ;;
 *) sed -n 2,12p "$0" ;;
