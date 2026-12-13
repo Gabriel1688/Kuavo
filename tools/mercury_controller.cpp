@@ -278,12 +278,13 @@ public:
 
             if (iteration % (control_freq_ * 2) == 0) {
                 printf("  [%6.1fs] iter=%lu  imu_seq=%lu  grpA_seq=%lu  grpB_seq=%lu  "
-                       "cycle=%.1fus  wake_max=%.1fus\n",
+                       "cycle=%.1fus  wake_p99<=%.0fus  wake_max=%.1fus\n",
                        t, iteration,
                        sensor.imu_sequence,
                        sensor.motor_group_a_sequence,
                        sensor.motor_group_b_sequence,
                        cycle_stats_.avg_us(),
+                       wake_latency_.percentile_us(0.99),
                        wake_latency_.stats.max_us());
             }
         }
@@ -364,6 +365,7 @@ private:
 };
 
 int main(int argc, char* argv[]) {
+    setvbuf(stdout, nullptr, _IOLBF, 0);  // one line per write under systemd (journal) or a file, not only on a tty
     uint32_t freq = 200;
     double duration = 10.0;
     uint32_t joints = NUM_ACT_JOINT;

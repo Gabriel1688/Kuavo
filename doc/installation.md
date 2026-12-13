@@ -273,15 +273,26 @@ Section 6 of `doc/refactor/CAN-over-SPI/plan.md` assigns the four Pi cores:
 The robot side needs no installation: every thread reads its entry from the
 `scheduling:` block of `config/config.yaml` and logs one line such as
 `[sched] left: fifo/90 cpu=2` at startup. `scheduling.enabled: false` restores
-the old behaviour (priorities only, no affinity). `Kuavo` also calls
-`mlockall`, which needs an unlimited memlock limit:
+the old behaviour (priorities only, no affinity).
+
+**Privileges for a hand-started `Kuavo`.** SCHED_FIFO and `mlockall` need
+either a PAM limit for the user or file capabilities on the binary. Prefer the
+limit during development: file capabilities are stripped every time the binary
+is rebuilt.
 
 ```bash
-ulimit -l unlimited          # in the shell that starts Kuavo, or
+# once; takes effect at the next login
+sudo tee /etc/security/limits.d/50-kuavo-rt.conf <<'EOT'
+gabriel  -  rtprio   95
+gabriel  -  memlock  unlimited
+EOT
+
+# alternative, to repeat after every build
 sudo setcap cap_sys_nice,cap_ipc_lock+ep cmake-build-debug/Kuavo
+getcap cmake-build-debug/Kuavo
 ```
 
-Reserving CPU 1 for the controller takes three root-level steps:
+**Reserving CPU 1 for the controller** takes three root-level steps:
 
 ```bash
 cd /home/gabriel/work/Kuavo
@@ -298,30 +309,44 @@ sudo install -D -m 644 services/user.slice.d/50-kuavo-cpuaffinity.conf /etc/syst
 # 3. CAN/SPI interrupts and their threads onto CPU 3, network onto CPU 0
 sudo install -m 755 services/can-rt-tune /usr/local/bin/
 sudo install -m 644 services/can-rt-tune.service /etc/systemd/system/
+
 sudo systemctl daemon-reexec && sudo systemctl daemon-reload
-sudo systemctl enable --now can-rt-tune
-sudo systemctl restart mercury-controller
+sudo systemctl enable --now can-rt-tune mercury-controller
+sudo usermod -aG systemd-journal gabriel     # lets the user read the controller's journal
 ```
 
-Then keep the kernel itself off CPU 1 by appending to the single line in
-`/boot/firmware/cmdline.txt` and rebooting:
+Once the user.slice drop-in is active, nothing started from an ssh session can
+be placed on CPU 1 (`taskset -c 1 true` fails with "Invalid argument"). The
+controller therefore reaches its core only as the service; a hand-started
+`mercury_controller -cpu 1` logs `affinity cpu=1 refused` and runs on CPUs 0,
+2 and 3. After rebuilding the controller, reinstall it with step 1 and
+`sudo systemctl restart mercury-controller`.
 
-```
-isolcpus=1 nohz_full=1 rcu_nocbs=1 irqaffinity=0,2,3
+**Keeping the kernel off CPU 1.** `/boot/firmware/cmdline.txt` is a single
+line; the firmware ignores everything after the first newline. Append to that
+line, never on a new one, and reboot:
+
+```bash
+sudo sed -i '1s/$/ isolcpus=1 nohz_full=1 rcu_nocbs=1 irqaffinity=0,2,3/' /boot/firmware/cmdline.txt
+# if the parameters ended up on a second line, join it onto the first:
+sudo sed -i '1{N;s/\n/ /}' /boot/firmware/cmdline.txt
+cat /boot/firmware/cmdline.txt     # exactly one line
+sudo reboot
 ```
 
 Check the result:
 
 ```bash
+cat /sys/devices/system/cpu/isolated          # 1
 ps -eLo tid,comm,psr,rtprio,policy | grep -E 'left|right|can-rx|composer|imu-reader|main|mercury|irq/|spi|ksoftirqd/3'
-ps -eLo tid,comm,psr | awk '$3==1'          # only mercury_controller and kernel per-CPU threads
-journalctl -u mercury-controller -n 3       # "[sched] control thread: fifo/84 cpu=1"
-grep -E 'mcp251|spi|genet' /proc/interrupts # counts grow on CPU 3 and CPU 0 only
+ps -eLo tid,ppid,comm,psr | awk '$4==1 && $2!=2'   # only mercury_controller (kernel per-CPU threads have ppid 2)
+journalctl -u mercury-controller -n 3              # "[sched] control thread: fifo/84 cpu=1" and wake_p99/wake_max
+grep -E 'mcp251|spi|genet' /proc/interrupts        # counts grow on CPU 3 and CPU 0 only
 ```
 
-The controller prints its wake-up latency every two seconds and a histogram
-at exit. The plan's targets on the dedicated core are p99 under 50 µs and
-max under 200 µs.
+The controller prints its wake-up latency (p99 bucket and max) every two
+seconds, and a histogram at exit when run with a duration. The plan's targets
+on the dedicated core are p99 under 50 µs and max under 200 µs.
 
 ## 4. Damiao Simulator Services
 
