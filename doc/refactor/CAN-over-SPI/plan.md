@@ -498,6 +498,17 @@ scheduler for everything we forget to pin.
 
 ### 6.5 Verifying the map
 
+First activation, 2026-12-13, on the UDP transport with the simulator services
+(`~/run_sched_test.sh` on the Pi): every thread on its configured core and
+priority (`main` 75/CPU 0, legs 90 and Composer 85/CPU 2, `can-rx` 88 and
+`imu-reader` 80/CPU 3), `mlockall` ok, the controller alone on CPU 1 at FIFO 84
+with wake-up p99 under 20 µs and max 25 µs, buses tx = rx with no staleness.
+Two install lessons went into `doc/installation.md` 3.4: `cmdline.txt` is one
+line, and the root service must create the SHM segment world-writable. The
+kernel lacks `nohz_full`; the arch timer still ticks on CPU 1 for the
+controller's own 200 Hz wake-ups, which is expected. The one-hour soak and the
+`cyclictest`/`stress-ng` items below remain to be run.
+
 - `ps -eLo tid,comm,psr,rtprio,policy | grep -E 'leg|can-rx|composer|imu|irq/|spi|mercury'`
   shows every thread on its intended core and priority.
 - `ps -eLo tid,comm,psr | awk '$3==1'` lists exactly one runnable thread on
@@ -731,7 +742,7 @@ scheduling change can never be confused with a transport change in the numbers.
 | 3. Pi bring-up | HAT fitted, overlays, udev names, `can-interfaces.service`, `can-rt-tune.service`, `can-utils`, loopback test, one-motor test, mixed run, two-leg soak with numbers recorded. Legs on CAN, IMU still on E810 UDP. | 2, hardware |
 | 4. IMU code | **Done 2026-12-12.** `ImuReader` on `CanTransport` (udp or socketcan from `imu:` config), device layout from the capture (0x515..0x517, 250 Hz, gyro then linear acc), `ImuSimulator` on the same layout with `-can`, dead duplicate `src/subsystems/ImuReader.*` removed. Verified on the Pi: IMU reader on `vcan0` shared with the left-leg simulator at exactly 250 cycles/s, zero out-of-range frames, zero drops, motor buses unaffected (tx = rx); UDP path unchanged. IMU hardware untouched. | 2 |# Plan: CAN over SPI on the Raspberry Pi RT host
 | 5. Cut-over | Scheduling map applied (section 6), IMU wired onto `can0` alongside the left leg and taken off the E810 DTU, `transport: socketcan` default for motors and IMU, shared-bus soak repeated, `installation.md` rewritten for the HAT. | 3, 4 |
-| 6a. Scheduling | **Code done 2026-12-13.** `scheduling:` config block and `rt::applyThreadConfig` on every RT thread (`lib/common/ThreadPolicy.*`), `mlockall` in `RobotBase`, IRQ placement check in `robotInit`, `mercury_controller -cpu 1 -prio 84` with wake-up latency histogram, `can-rt-tune.service`, `mercury-controller.service` affinity and memlock, `system.conf.d` and `user.slice.d` drop-ins. Root-level install (drop-ins, `isolcpus=1` cmdline, `setcap`) and the 6.5 verification are pending; see `installation.md` section 3.4. | none for the code; root on the Pi to activate |
+| 6a. Scheduling | **Done 2026-12-13, activated and verified on the Pi** (isolcpus=1, drop-ins, controller service on CPU 1 at FIFO 84: wake-up p99 under 20 µs, max 25 µs over 108 s; every Kuavo thread on its configured core and priority; buses tx = rx). Code: `scheduling:` config block and `rt::applyThreadConfig` on every RT thread (`lib/common/ThreadPolicy.*`), `mlockall` in `RobotBase`, IRQ placement check in `robotInit`, `mercury_controller -cpu 1 -prio 84` with wake-up latency histogram, `can-rt-tune.service`, `mercury-controller.service` affinity and memlock, `system.conf.d` and `user.slice.d` drop-ins. Root-level install (drop-ins, `isolcpus=1` cmdline, `setcap`) and the 6.5 verification are pending; see `installation.md` section 3.4. | none for the code; root on the Pi to activate |
 | 6. Removal | Delete `UdpCanTransport`, `udp:` config, UDP modes of both simulators, UDP simulator services, `ImuCanFrame`. Simulators run on `vcan` only. | 5, one clean week on CAN |
 
 Phases 1, 2 and 4 need no hardware and can start now. Phase 3 is blocked on
