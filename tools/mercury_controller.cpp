@@ -25,6 +25,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <cerrno>
 
 using namespace mercury;
@@ -124,6 +125,9 @@ public:
 
         int fd = shm_open(SHM_NAME, O_CREAT | O_RDWR, 0666);
         if (fd < 0) { perror("shm_open"); return false; }
+        // The robot attaches as an unprivileged user while this runs as a root service:
+        // make the segment world-writable regardless of the service umask (0022 -> 0644).
+        if (fchmod(fd, 0666) < 0) { perror("fchmod"); close(fd); return false; }
         if (ftruncate(fd, sizeof(SharedMemoryLayout)) < 0) {
             perror("ftruncate"); close(fd); return false;
         }

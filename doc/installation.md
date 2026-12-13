@@ -320,7 +320,10 @@ be placed on CPU 1 (`taskset -c 1 true` fails with "Invalid argument"). The
 controller therefore reaches its core only as the service; a hand-started
 `mercury_controller -cpu 1` logs `affinity cpu=1 refused` and runs on CPUs 0,
 2 and 3. After rebuilding the controller, reinstall it with step 1 and
-`sudo systemctl restart mercury-controller`.
+`sudo systemctl restart mercury-controller`. The service runs as root and creates
+`/dev/shm/mercury_robot_ipc` world-writable, so `Kuavo` can attach as the robot
+user; a segment showing `-rw-r--r-- root` comes from a controller built before
+that fix and makes `Kuavo` log `SHM ... Permission denied`.
 
 **Keeping the kernel off CPU 1.** `/boot/firmware/cmdline.txt` is a single
 line; the firmware ignores everything after the first newline. Append to that
