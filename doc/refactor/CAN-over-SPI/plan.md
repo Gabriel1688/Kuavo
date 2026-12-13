@@ -517,8 +517,19 @@ staleness, no error frames, clean exit. The Composer's `dropped=744` is the
 same figure as in every short run, so it is a start-up burst into the telemetry
 ring before the logger drains, not an ongoing loss. The `cyclictest` and
 `stress-ng` items below still wait for `rt-tests` and `stress-ng` to be
-installed; the fault paths of 7.5 are covered by `tools/test_canbus_faults` on
+installed (done below); the fault paths of 7.5 are covered by `tools/test_canbus_faults` on
 a fake transport (no vcan needed).
+
+Latency items, 2026-12-13 18:09 to 18:19 (`~/run_latency_test.sh`): Kuavo fully
+on `vcan0`/`vcan1`, `cangen` adding 2 500 frames/s per bus with an ID no socket
+accepts (generated on CPU 3), `stress-ng --cpu 1 --taskset 0`, and ten minutes
+of `cyclictest -t1 -p 89 -i 1000` on each core. CPU 3 (above `can-rx`):
+max 66 µs, avg 10 µs, target met. CPU 2 (below the legs at FIFO 90): max 345 µs,
+which is the legs' own per-cycle compute time preempting the test thread, not
+kernel latency; it bounds the leg work at about 0.35 ms of the 5 ms period.
+Controller on CPU 1: p99 still under 20 µs, max rose to 108.8 µs under this
+load (42.6 µs in the quiet soak), inside the 200 µs target. Buses 741 k frames
+each tx = rx, no drops despite the junk traffic; no staleness; IMU unaffected.
 
 - `ps -eLo tid,comm,psr,rtprio,policy | grep -E 'leg|can-rx|composer|imu|irq/|spi|mercury'`
   shows every thread on its intended core and priority.
@@ -608,6 +619,9 @@ On any Linux box, or the Pi, with `vcan`:
   motor frame and the leg socket must never see an IMU frame.
 - Mixed-transport config: bus 0 on `vcan0`, bus 1 still on UDP to a
   simulator. This is the step 5 configuration of 8.2 rehearsed without hardware.
+  Done 2026-12-13 (`~/run_mixed_transport_test.sh`): bus 0 on `vcan0` and bus 1 on
+  UDP each 31.6 k frames tx = rx in 25 s, IMU on UDP at 250 Hz, no staleness,
+  clean exit.
 - Fault paths: inject error frames on `vcan0` with `cansend` and the error
   flag set to drive `CAN_BUS_OFF` and the counters; bring `vcan0` down
   mid-run for refuse-to-start and bus-down handling; drive the `ENOBUFS`
