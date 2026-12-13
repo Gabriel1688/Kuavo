@@ -8,6 +8,7 @@
  */
 
 #include "Composer.h"
+#include "common/ThreadPolicy.h"
 
 #include <cerrno>
 #include <cstring>
@@ -78,17 +79,9 @@ void Composer::start() {
     // Set thread name for debugging
     pthread_setname_np(thread_id_, "composer");
 
-    // Apply SCHED_FIFO priority 85
-    struct sched_param param{};
-    param.sched_priority = SCHED_PRIORITY;
-    int ret = pthread_setschedparam(thread_id_, SCHED_FIFO, &param);
-    if (ret != 0) {
-        SPDLOG_WARN("Composer: failed to set SCHED_FIFO/{}: {}",
-                    SCHED_PRIORITY, strerror(ret));
-    } else {
-        SPDLOG_INFO("Composer: SCHED_FIFO priority {}, 200 Hz, {}KiB stack",
-                    SCHED_PRIORITY, STACK_SIZE / 1024);
-    }
+    // Scheduling from config (fallback SCHED_FIFO 85)
+    rt::applyThreadConfig("composer", rt::ThreadSpec{"fifo", SCHED_PRIORITY, 0, {}}, thread_id_);
+    SPDLOG_INFO("Composer: 200 Hz, {}KiB stack", STACK_SIZE / 1024);
 }
 
 void Composer::shutdown() {

@@ -2,111 +2,58 @@
 
 /**
  * @file ThreadPolicy.h
- * @brief Hardcoded CPU affinity policy for the Kuavo real-time threads.
+ * @brief Config-driven scheduling policy, priority and CPU affinity for the
+ *        Kuavo real-time threads (CAN-over-SPI plan, section 6).
  *
- * Target: Raspberry Pi 4B and similar 4-core hosts.
- * The policy is intentionally hardcoded; hosts with fewer than 4 logical CPUs
- * are rejected by requireMinimumCores(4), and hosts with more cores leave the
- * extras to the OS while the real-time threads stay on CPUs 0-3.
+ * Every thread that matters is described once in config.yaml under
+ * `scheduling.threads.<name>` and applied through rt::applyThreadConfig()
+ * from the place that creates it. The compiled-in fallback keeps today's
+ * behaviour when the config has no entry for a thread, so an old config
+ * never silently drops a thread to SCHED_OTHER.
+ *
+ * Nothing here aborts: on a host without cap_sys_nice or without enough
+ * cores the failure is logged with the fix and the thread keeps running.
  */
 
 #include <pthread.h>
-#include <sched.h>
-#include <unistd.h>
+#include <string>
+#include <vector>
 
-#include <cerrno>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
+namespace rt {
 
-namespace ThreadPolicy {
-
-enum class Role {
-    Main,
-    LeftLeg,
-    RightLeg,
-    UdpServerLeft,
-    UdpServerRight,
-    Composer,
-    ImuReader,
-    MqttClient,
-    Logger,
-    MercuryController
+struct ThreadSpec {
+    std::string policy = "other";  // fifo | rr | other
+    int priority = 0;              // 1..99 for fifo/rr, ignored for other
+    int nice = 0;                  // for other; applied only by the thread itself
+    std::vector<int> cpus;         // empty = inherit the process mask
 };
 
-constexpr const char* roleName(Role role) noexcept {
-    switch (role) {
-    case Role::Main:             return "Main";
-    case Role::LeftLeg:          return "LeftLeg";
-    case Role::RightLeg:         return "RightLeg";
-    case Role::UdpServerLeft:    return "UdpServerLeft";
-    case Role::UdpServerRight:   return "UdpServerRight";
-    case Role::Composer:         return "Composer";
-    case Role::ImuReader:        return "ImuReader";
-    case Role::MqttClient:       return "MqttClient";
-    case Role::Logger:           return "Logger";
-    case Role::MercuryController: return "MercuryController";
-    }
-    return "Unknown";
-}
+/**
+ * Apply the `scheduling.threads.<name>` entry (or `fallback` when the entry
+ * is missing or scheduling is disabled) to thread `tid`. Logs one line with
+ * what was actually obtained. Returns true if every requested attribute took.
+ * Nice is applied only when tid is the calling thread.
+ */
+bool applyThreadConfig(const std::string &name, const ThreadSpec &fallback, pthread_t tid = pthread_self());
 
-constexpr int cpuFor(Role role) noexcept {
-    switch (role) {
-    // Housekeeping / best-effort core
-    case Role::Main:
-    case Role::Composer:
-    case Role::ImuReader:
-    case Role::MqttClient:
-    case Role::Logger:
-        return 0;
+/** The spec that applyThreadConfig() would use for `name`. */
+ThreadSpec specFor(const std::string &name, const ThreadSpec &fallback);
 
-    // Left leg real-time core
-    case Role::LeftLeg:
-    case Role::UdpServerLeft:
-        return 1;
+/**
+ * mlockall(MCL_CURRENT | MCL_FUTURE) if `scheduling.lock_memory` is true.
+ * Call once per process before the first RT thread starts. Logs the fix
+ * (LimitMEMLOCK / ulimit -l / cap_ipc_lock) when the kernel refuses.
+ */
+bool lockMemory();
 
-    // Right leg real-time core
-    case Role::RightLeg:
-    case Role::UdpServerRight:
-        return 2;
+/**
+ * Warn if the mcp251xfd / SPI interrupt lines are routed to a CPU other than
+ * `scheduling.irq_cpu`. Reads /proc/interrupts and /proc/irq/N/smp_affinity_list.
+ * Informational on hosts without those IRQs. Returns the number of misplaced lines.
+ */
+int checkIrqPlacement();
 
-    // Mercury controller core
-    case Role::MercuryController:
-        return 3;
-    }
-    return 0;
-}
+/** "fifo/90 cpu=2" style description of a thread's current state, for logs. */
+std::string describe(pthread_t tid);
 
-inline long onlineCores() noexcept {
-    long n = sysconf(_SC_NPROCESSORS_ONLN);
-    return n > 0 ? n : 0;
-}
-
-inline void requireMinimumCores(int n) {
-    long available = onlineCores();
-    if (available < n) {
-        std::fprintf(stderr,
-                     "[ThreadPolicy] FATAL: require %d logical CPUs, found %ld. Aborting.\n",
-                     n, available);
-        std::abort();
-    }
-}
-
-inline bool pinThread(pthread_t tid, Role role) noexcept {
-    int cpu = cpuFor(role);
-    cpu_set_t set;
-    CPU_ZERO(&set);
-    CPU_SET(cpu, &set);
-
-    int ret = pthread_setaffinity_np(tid, sizeof(set), &set);
-    if (ret != 0) {
-        return false;
-    }
-    return true;
-}
-
-inline bool pinCurrentThread(Role role) noexcept {
-    return pinThread(pthread_self(), role);
-}
-
-} // namespace ThreadPolicy
+}  // namespace rt

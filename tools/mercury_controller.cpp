@@ -22,11 +22,98 @@
 #include <sys/mman.h>
 #include <thread>
 #include <unistd.h>
+#include <pthread.h>
+#include <sched.h>
+#include <sys/resource.h>
+#include <cerrno>
 
 using namespace mercury;
 
 static volatile bool g_running = true;
 static void signal_handler(int) { g_running = false; }
+
+/**
+ * Wake-up latency histogram: how late clock_nanosleep returned relative to the
+ * requested wake time. The plan (section 6.5) asks for p99 under 50 us and max
+ * under 200 us on the controller's dedicated core.
+ */
+struct WakeLatency {
+    static constexpr uint64_t kEdgesUs[] = {10, 20, 50, 100, 200, 500, 1000};
+    static constexpr int kBuckets = 8;  // 7 edges + overflow
+    uint64_t buckets[kBuckets] = {};
+    TimingStats stats;
+
+    void record(uint64_t late_ns) {
+        stats.record(late_ns);
+        uint64_t us = late_ns / 1000;
+        int b = 0;
+        while (b < kBuckets - 1 && us >= kEdgesUs[b]) b++;
+        buckets[b]++;
+    }
+
+    double percentile_us(double p) const {
+        if (stats.count == 0) return 0.0;
+        uint64_t target = static_cast<uint64_t>(p * stats.count + 0.999999);
+        uint64_t acc = 0;
+        for (int b = 0; b < kBuckets; b++) {
+            acc += buckets[b];
+            if (acc >= target) return b < kBuckets - 1 ? static_cast<double>(kEdgesUs[b]) : stats.max_us();
+        }
+        return stats.max_us();
+    }
+
+    void print() const {
+        printf("  Wake-up latency (late vs. requested wake):\n");
+        printf("    avg=%.1f us  p99<=%.0f us  max=%.1f us  (n=%lu)\n",
+               stats.avg_us(), percentile_us(0.99), stats.max_us(), stats.count);
+        uint64_t lo = 0;
+        for (int b = 0; b < kBuckets; b++) {
+            if (b < kBuckets - 1) printf("    [%4lu, %4lu) us: %lu\n", lo, kEdgesUs[b], buckets[b]);
+            else printf("    [%4lu,  inf) us: %lu\n", lo, buckets[b]);
+            if (b < kBuckets - 1) lo = kEdgesUs[b];
+        }
+    }
+};
+
+/**
+ * Pin the calling thread to `cpu` (-1 = leave alone) and give it SCHED_FIFO
+ * `prio` (0 = leave alone). Failures are reported, never fatal: the controller
+ * still runs, just not on the dedicated core.
+ */
+static void apply_rt(int cpu, int prio) {
+    if (cpu >= 0) {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        CPU_SET(cpu, &set);
+        if (sched_setaffinity(0, sizeof(set), &set) != 0)
+            fprintf(stderr, "[sched] affinity cpu=%d refused: %s\n", cpu, strerror(errno));
+    }
+    if (prio > 0) {
+        struct sched_param sp{};
+        sp.sched_priority = prio;
+        if (sched_setscheduler(0, SCHED_FIFO, &sp) != 0)
+            fprintf(stderr, "[sched] SCHED_FIFO/%d refused: %s (needs cap_sys_nice and RT cgroup bandwidth)\n",
+                    prio, strerror(errno));
+    }
+    if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
+        struct rlimit rl{};
+        getrlimit(RLIMIT_MEMLOCK, &rl);
+        fprintf(stderr, "[sched] mlockall refused: %s (RLIMIT_MEMLOCK=%ld KiB; use LimitMEMLOCK=infinity)\n",
+                strerror(errno), rl.rlim_cur == RLIM_INFINITY ? -1L : static_cast<long>(rl.rlim_cur / 1024));
+    }
+    int policy = sched_getscheduler(0);
+    struct sched_param got{};
+    sched_getparam(0, &got);
+    cpu_set_t cur;
+    CPU_ZERO(&cur);
+    sched_getaffinity(0, sizeof(cur), &cur);
+    printf("[sched] control thread: %s/%d cpu=", policy == SCHED_FIFO ? "fifo" : policy == SCHED_RR ? "rr" : "other",
+           got.sched_priority);
+    bool first = true;
+    for (int c = 0; c < CPU_SETSIZE; c++)
+        if (CPU_ISSET(c, &cur)) { printf("%s%d", first ? "" : ",", c); first = false; }
+    printf("\n");
+}
 
 class ControllerTestBench {
 public:
@@ -181,6 +268,8 @@ public:
                 ts.tv_sec = sleep_ns / 1'000'000'000ULL;
                 ts.tv_nsec = sleep_ns % 1'000'000'000ULL;
                 clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, nullptr);
+                uint64_t woke = get_monotonic_ns();
+                wake_latency_.record(woke > next_wakeup ? woke - next_wakeup : 0);
             } else {
                 next_wakeup = now2 + loop_period_ns_;
             }
@@ -189,12 +278,13 @@ public:
 
             if (iteration % (control_freq_ * 2) == 0) {
                 printf("  [%6.1fs] iter=%lu  imu_seq=%lu  grpA_seq=%lu  grpB_seq=%lu  "
-                       "cycle=%.1fus\n",
+                       "cycle=%.1fus  wake_max=%.1fus\n",
                        t, iteration,
                        sensor.imu_sequence,
                        sensor.motor_group_a_sequence,
                        sensor.motor_group_b_sequence,
-                       cycle_stats_.avg_us());
+                       cycle_stats_.avg_us(),
+                       wake_latency_.stats.max_us());
             }
         }
 
@@ -217,6 +307,8 @@ public:
                grpA_stale_count, 100.0 * grpA_stale_count / std::max(iteration, 1UL));
         printf("    Motor Grp B stale:      %lu (%.2f%%)\n",
                grpB_stale_count, 100.0 * grpB_stale_count / std::max(iteration, 1UL));
+        printf("\n");
+        wake_latency_.print();
         printf("\n");
         printf("  SHM Latency:\n");
         write_stats_.print("SHM write (cmd publish)");
@@ -268,12 +360,15 @@ private:
     TimingStats write_stats_, read_stats_, cycle_stats_;
     TimingStats imu_age_stats_, grpA_age_stats_, grpB_age_stats_;
     TimingStats compose_age_stats_;
+    WakeLatency wake_latency_;
 };
 
 int main(int argc, char* argv[]) {
     uint32_t freq = 200;
     double duration = 10.0;
     uint32_t joints = NUM_ACT_JOINT;
+    int cpu = 1;      // the dedicated controller core (CAN-over-SPI plan, section 6)
+    int prio = 84;    // SCHED_FIFO priority; 0 keeps SCHED_OTHER
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-freq") == 0 && i + 1 < argc)
@@ -282,14 +377,24 @@ int main(int argc, char* argv[]) {
             duration = atof(argv[++i]);
         else if (strcmp(argv[i], "-joints") == 0 && i + 1 < argc)
             joints = atoi(argv[++i]);
+        else if (strcmp(argv[i], "-cpu") == 0 && i + 1 < argc)
+            cpu = atoi(argv[++i]);
+        else if (strcmp(argv[i], "-prio") == 0 && i + 1 < argc)
+            prio = atoi(argv[++i]);
         else if (strcmp(argv[i], "-h") == 0) {
-            printf("Usage: %s [-freq Hz] [-dur sec (0=forever)] [-joints N]\n", argv[0]);
+            printf("Usage: %s [-freq Hz] [-dur sec (0=forever)] [-joints N] [-cpu N|-1] [-prio P|0]\n", argv[0]);
+            printf("  -cpu   pin the control thread to this core (default 1, -1 = no pinning)\n");
+            printf("  -prio  SCHED_FIFO priority of the control thread (default 84, 0 = SCHED_OTHER)\n");
             return 0;
         }
     }
 
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
+
+    // The control loop runs on the main thread; pin and lock before touching SHM
+    // so every page it will ever use is resident and faulted in on the right core.
+    apply_rt(cpu, prio);
 
     ControllerTestBench bench;
     if (!bench.init(joints, freq)) return 1;

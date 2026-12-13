@@ -173,7 +173,7 @@ The Robot only resumes motor control after this explicit operator action.
 
 ## 3. Real-time Thread Scheduling
 
-The robot uses `SCHED_FIFO` for several threads (UdpServers, IMU reader, Composer, leg subsystems, main loop). If `pthread_setschedparam` fails you will see warnings such as `failed to set SCHED_FIFO/90: Operation not permitted`. Use one of the following setups.
+The robot uses `SCHED_FIFO` for several threads (CAN RX threads, IMU reader, Composer, leg subsystems, main loop); policy, priority and CPU come from the `scheduling:` block of `config/config.yaml` (section 3.4). If `pthread_setschedparam` fails you will see warnings such as `failed to set SCHED_FIFO/90: Operation not permitted`. Use one of the following setups.
 
 ### 3.1 Non-sudo mode (file capabilities)
 
@@ -258,6 +258,70 @@ Confirm the value:
 cat /sys/fs/cgroup/cpu,cpuacct/user.slice/cpu.rt_runtime_us
 # expected: 950000
 ```
+
+### 3.4 CPU core map and the dedicated controller core
+
+Section 6 of `doc/refactor/CAN-over-SPI/plan.md` assigns the four Pi cores:
+
+| CPU | Threads |
+|---|---|
+| 0 | main robot loop (FIFO 75), MQTT client and logger (nice +10), DriverStation, network and storage IRQs |
+| 1 | `mercury_controller` 5 ms control thread (FIFO 84) and nothing else |
+| 2 | left and right leg (FIFO 90), Composer (FIFO 85) |
+| 3 | CAN/SPI IRQ threads (FIFO 89), `can-rx-0/1` (FIFO 88), `ksoftirqd/3` (FIFO 87), IMU reader (FIFO 80) |
+
+The robot side needs no installation: every thread reads its entry from the
+`scheduling:` block of `config/config.yaml` and logs one line such as
+`[sched] left: fifo/90 cpu=2` at startup. `scheduling.enabled: false` restores
+the old behaviour (priorities only, no affinity). `Kuavo` also calls
+`mlockall`, which needs an unlimited memlock limit:
+
+```bash
+ulimit -l unlimited          # in the shell that starts Kuavo, or
+sudo setcap cap_sys_nice,cap_ipc_lock+ep cmake-build-debug/Kuavo
+```
+
+Reserving CPU 1 for the controller takes three root-level steps:
+
+```bash
+cd /home/gabriel/work/Kuavo
+
+# 1. controller service: pinned to CPU 1, FIFO 84, memlock unlimited
+sudo install -m 755 cmake-build-debug/tools/mercury_controller /usr/local/bin/
+sudo install -m 755 services/mercury-controller /usr/local/bin/
+sudo install -m 644 services/mercury-controller.service /etc/systemd/system/
+
+# 2. everything else off CPU 1 (services and ssh sessions)
+sudo install -D -m 644 services/system.conf.d/50-kuavo-cpuaffinity.conf /etc/systemd/system.conf.d/50-kuavo-cpuaffinity.conf
+sudo install -D -m 644 services/user.slice.d/50-kuavo-cpuaffinity.conf /etc/systemd/system/user.slice.d/50-kuavo-cpuaffinity.conf
+
+# 3. CAN/SPI interrupts and their threads onto CPU 3, network onto CPU 0
+sudo install -m 755 services/can-rt-tune /usr/local/bin/
+sudo install -m 644 services/can-rt-tune.service /etc/systemd/system/
+sudo systemctl daemon-reexec && sudo systemctl daemon-reload
+sudo systemctl enable --now can-rt-tune
+sudo systemctl restart mercury-controller
+```
+
+Then keep the kernel itself off CPU 1 by appending to the single line in
+`/boot/firmware/cmdline.txt` and rebooting:
+
+```
+isolcpus=1 nohz_full=1 rcu_nocbs=1 irqaffinity=0,2,3
+```
+
+Check the result:
+
+```bash
+ps -eLo tid,comm,psr,rtprio,policy | grep -E 'left|right|can-rx|composer|imu-reader|main|mercury|irq/|spi|ksoftirqd/3'
+ps -eLo tid,comm,psr | awk '$3==1'          # only mercury_controller and kernel per-CPU threads
+journalctl -u mercury-controller -n 3       # "[sched] control thread: fifo/84 cpu=1"
+grep -E 'mcp251|spi|genet' /proc/interrupts # counts grow on CPU 3 and CPU 0 only
+```
+
+The controller prints its wake-up latency every two seconds and a histogram
+at exit. The plan's targets on the dedicated core are p99 under 50 µs and
+max under 200 µs.
 
 ## 4. Damiao Simulator Services
 

@@ -1,4 +1,5 @@
 #include "TimedRobot.h"
+#include "common/ThreadPolicy.h"
 #include <pthread.h>
 #include <sched.h>
 #include <cerrno>
@@ -11,15 +12,8 @@
 void TimedRobot::startCompetition() {
     robotInit();
 
-    // Set main robot loop to SCHED_FIFO priority 75 (100 Hz, 10 ms)
-    struct sched_param param{};
-    param.sched_priority = 75;
-    int ret = pthread_setschedparam(pthread_self(), SCHED_FIFO, &param);
-    if (ret != 0) {
-        SPDLOG_WARN("Main Loop: failed to set SCHED_FIFO/75: {}", strerror(ret));
-    } else {
-        SPDLOG_INFO("Main Loop: SCHED_FIFO priority 75");
-    }
+    // Main robot loop (100 Hz, 10 ms): scheduling from config (fallback SCHED_FIFO 75)
+    rt::applyThreadConfig("main", rt::ThreadSpec{"fifo", 75, 0, {}});
 
     // Loop forever, calling the appropriate mode-dependent function
     while (true) {

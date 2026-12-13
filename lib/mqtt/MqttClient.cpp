@@ -1,4 +1,5 @@
 #include "MqttClient.h"
+#include "common/ThreadPolicy.h"
 #include "Wrapper.h"
 #include "common/Config.h"
 #include "spdlog/cfg/env.h"
@@ -80,16 +81,8 @@ void MqttClient::start() {
     } else {
         // Set thread name for debugging
         pthread_setname_np(m_thrId, "mqtt-client");
-        
-        struct sched_param param{};
-        param.sched_priority = 0;
-        int ret = pthread_setschedparam(m_thrId, SCHED_OTHER, &param);
-        if (ret != 0) {
-            SPDLOG_WARN("MQTT Logger: failed to set SCHED_OTHER/0: {}",
-                        strerror(ret));
-        } else {
-            SPDLOG_INFO("MQTT Logger: SCHED_OTHER priority 0");
-        }
+        // policy and CPU from config (fallback SCHED_OTHER; nice +10 is applied in run())
+        rt::applyThreadConfig("mqtt-client", rt::ThreadSpec{"other", 0, 10, {}}, m_thrId);
     }
 }
 
@@ -117,12 +110,8 @@ void *MqttClient::EntryOfThread(void *arg) {
 }
 
 void MqttClient::run() {
-    // MQTT Logger runs at SCHED_OTHER with nice +10 to yield to real-time threads.
-    if (setpriority(PRIO_PROCESS, 0, 10) != 0) {
-        SPDLOG_WARN("MQTT Logger: failed to set nice +10: {}", strerror(errno));
-    } else {
-        SPDLOG_INFO("MQTT Logger: nice +10 applied");
-    }
+    // nice can only be set by the thread itself; policy and CPU were applied in start()
+    rt::applyThreadConfig("mqtt-client", rt::ThreadSpec{"other", 0, 10, {}});
 
     const struct lws_protocols protocols[] = {
         {.name = "mqtt",

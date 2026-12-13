@@ -3,6 +3,7 @@
 
 #include "SubsystemBase.h"
 #include "common/FdEvent.h"
+#include "common/ThreadPolicy.h"
 #include "message.h"
 #include "spdlog/spdlog.h"
 #include <array>
@@ -52,7 +53,9 @@ public:
     ControlledSubsystemBase() {
         m_entryThreadRunning = true;
 
-        // Configure real-time thread: SCHED_FIFO priority 90, 256 KiB stack
+        // Real-time thread, 256 KiB stack. Policy, priority and CPU are applied
+        // in setThreadName() once the derived class can report its name, from
+        // the scheduling: block of config.yaml (fallback SCHED_FIFO 90).
         pthread_attr_t attr;
         pthread_attr_init(&attr);
         pthread_attr_setstacksize(&attr, 256 * 1024);
@@ -61,28 +64,18 @@ public:
             SPDLOG_ERROR("failed start thread.");
         }
         pthread_attr_destroy(&attr);
-
-        if (m_entryThreadRunning) {
-            struct sched_param param{};
-            param.sched_priority = 90;
-            int ret = pthread_setschedparam(thread_id, SCHED_FIFO, &param);
-            if (ret != 0) {
-                SPDLOG_WARN("Leg thread: failed to set SCHED_FIFO/90: {}",
-                            strerror(ret));
-            } else {
-                SPDLOG_INFO("Leg thread: SCHED_FIFO priority 90");
-            }
-        }
     }
 
     /**
-     * Sets the thread name for this subsystem's RT thread.
-     * Should be called by derived class constructors after they are fully constructed.
+     * Names the RT thread after getName() and applies its scheduling entry
+     * (policy, priority, CPU) from config. Must be called by derived class
+     * constructors once getName() is valid, and again by startThread().
      */
     void setThreadName() {
         if (m_entryThreadRunning) {
             std::string name = getName();
             pthread_setname_np(thread_id, name.c_str());
+            rt::applyThreadConfig(name, rt::ThreadSpec{"fifo", 90, 0, {}}, thread_id);
         }
     }
 
@@ -134,16 +127,7 @@ public:
         pthread_attr_destroy(&attr);
 
         if (m_entryThreadRunning.load(std::memory_order_acquire)) {
-            // Set thread name for debugging
-            setThreadName();
-
-            struct sched_param param{};
-            param.sched_priority = 90;
-            int ret = pthread_setschedparam(thread_id, SCHED_FIFO, &param);
-            if (ret != 0) {
-                SPDLOG_WARN("[{}]: startThread: failed to set SCHED_FIFO/90: {}",
-                            getName(), strerror(ret));
-            }
+            setThreadName();  // name + scheduling from config
         }
     }
 

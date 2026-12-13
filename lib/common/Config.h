@@ -106,6 +106,21 @@ public:
         int ringBufferCapacity = 256;
     };
 
+    // --- Scheduling (CAN-over-SPI plan, section 6) -----------------------------
+    struct ThreadSched {
+        std::string policy = "other";  // fifo | rr | other
+        int priority = 0;
+        int nice = 0;
+        std::vector<int> cpus;         // empty = no affinity change
+    };
+
+    struct Scheduling {
+        bool enabled = true;
+        bool lockMemory = true;        // mlockall in the robot process
+        int irqCpu = 3;                // where can-rt-tune.service routes mcp251xfd/SPI IRQs
+        std::map<std::string, ThreadSched> threads;  // keyed by thread name
+    };
+
     // --- Driver Station -------------------------------------------------------
     struct DriverStation {
         int udpPort = 61123;
@@ -125,6 +140,7 @@ public:
     const Logger &logger() const { return m_logger; }
     const DataLogger &dataLogger() const { return m_dataLogger; }
     const DriverStation &driverStation() const { return m_driverStation; }
+    const Scheduling &scheduling() const { return m_scheduling; }
 
     /** Find a motor-type descriptor by name (e.g. "DM8009"). */
     const MotorType *findMotorType(const std::string &name) const;
@@ -144,6 +160,7 @@ private:
     Logger m_logger;
     DataLogger m_dataLogger;
     DriverStation m_driverStation;
+    Scheduling m_scheduling;
 
     static std::string s_yamlPath;
 };

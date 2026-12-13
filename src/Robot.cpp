@@ -1,4 +1,5 @@
 #include "Robot.h"
+#include "common/ThreadPolicy.h"
 #include "message.h"
 #include "motor/Motor.h"
 #include "motor/CanBus.h"
@@ -37,6 +38,9 @@ std::shared_ptr<MESSAGE> makeSubsystemMessage(uint8_t msgType) {
 }  // namespace
 
 void Robot::robotInit() {
+    // Section 6 of the CAN-over-SPI plan: the CAN/SPI interrupt threads must
+    // live on the CAN core (scheduling.irq_cpu) or they starve behind our RT threads.
+    rt::checkIrqPlacement();
 
     // Wire the shared MotorParamCache into both CanBus instances
     // before any parameter queries are dispatched by robotPeriodic().

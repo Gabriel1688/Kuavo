@@ -1,4 +1,5 @@
 #include "CanBus.h"
+#include "common/ThreadPolicy.h"
 #include "spdlog/fmt/ranges.h"
 #include "spdlog/spdlog.h"
 #include "utility/Utility.h"
@@ -44,14 +45,7 @@ void CanBus::start(std::unique_ptr<CanTransport> transport) {
     snprintf(thread_name, sizeof(thread_name), "can-rx-%d", m_busId);
     pthread_setname_np(m_threadId, thread_name);
 
-    struct sched_param param{};
-    param.sched_priority = 88;
-    int ret = pthread_setschedparam(m_threadId, SCHED_FIFO, &param);
-    if (ret != 0) {
-        SPDLOG_WARN("CanBus[{}]: failed to set SCHED_FIFO/88: {}", m_busId, strerror(ret));
-    } else {
-        SPDLOG_INFO("CanBus[{}]: SCHED_FIFO priority 88", m_busId);
-    }
+    rt::applyThreadConfig(thread_name, rt::ThreadSpec{"fifo", 88, 0, {}}, m_threadId);
     SPDLOG_INFO("CanBus[{}] started on {}", m_busId, m_transport->name());
 }
 

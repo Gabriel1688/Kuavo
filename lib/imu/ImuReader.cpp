@@ -1,4 +1,5 @@
 #include "ImuReader.h"
+#include "common/ThreadPolicy.h"
 #include "common/Config.h"
 #include "motor/SocketCanTransport.h"
 #include "motor/UdpCanTransport.h"
@@ -63,7 +64,7 @@ void ImuReader::start() {
     m_shutdown = false;
     m_frameCount = 0;
 
-    // Real-time thread: SCHED_FIFO priority 80, 128 KiB stack
+    // Real-time thread, 128 KiB stack; scheduling from config (fallback SCHED_FIFO 80)
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 128 * 1024);
@@ -76,14 +77,7 @@ void ImuReader::start() {
     }
     pthread_setname_np(m_threadId, "imu-reader");
 
-    struct sched_param param{};
-    param.sched_priority = 80;
-    int ret = pthread_setschedparam(m_threadId, SCHED_FIFO, &param);
-    if (ret != 0) {
-        SPDLOG_WARN("ImuReader: failed to set SCHED_FIFO/80: {}", strerror(ret));
-    } else {
-        SPDLOG_INFO("ImuReader: SCHED_FIFO priority 80");
-    }
+    rt::applyThreadConfig("imu-reader", rt::ThreadSpec{"fifo", 80, 0, {}}, m_threadId);
 }
 
 void ImuReader::shutdown() {

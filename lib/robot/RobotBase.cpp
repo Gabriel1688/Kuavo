@@ -1,6 +1,7 @@
 
 #include "RobotBase.h"
 #include "common/Config.h"
+#include "common/ThreadPolicy.h"
 #include "motor/CANAPI.h"
 #include "mqtt/MqttClient.h"
 #include "mqtt/Wrapper.h"
@@ -35,6 +36,7 @@ void InitializeHAL() {
     client_create();
     mqClient = std::shared_ptr<MqttClient>(g_mqttClient_ptr.load(), [](MqttClient *) {});
     Config::init("../config/config.yaml");
+    rt::lockMemory();  // before the first RT thread exists (CAN-over-SPI plan, section 6)
     mqClient->loadConfig("");
     hal::InitializeDriverStation();
     mqClient->start();

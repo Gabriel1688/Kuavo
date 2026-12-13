@@ -1,4 +1,4 @@
-| 4. IMU code | **Done 2026-12-12.** `ImuReader` on `CanTransport` (udp or socketcan from `imu:` config), device layout from the capture (0x515..0x517, 250 Hz, gyro then linear acc), `ImuSimulator` on the same layout with `-can`, dead duplicate `src/subsystems/ImuReader.*` removed. Verified on the Pi: IMU reader on `vcan0` shared with the left-leg simulator at exactly 250 cycles/s, zero out-of-range frames, zero drops, motor buses unaffected (tx = rx); UDP path unchanged. IMU hardware untouched. | 2 |# Plan: CAN over SPI on the Raspberry Pi RT host
+# Plan: CAN over SPI on the Raspberry Pi RT host
 
 Branch: `kuavo_spi`. Written 2026-12-12, decisions confirmed 2026-12-12.
 
@@ -434,19 +434,25 @@ default IRQ-thread level (50) in case something is ever misrouted there.
 
 Application side:
 
-- One `scheduling:` block in `config.yaml` listing policy, priority and CPU
-  per thread name, applied by a single helper (`rt::applyThreadConfig(name)`)
-  from `ControlledSubsystemBase`, `CanBus::start()`, `Composer`,
-  `ImuReader`, `TimedRobot` and `MqttClient`, replacing the hard-coded
-  numbers. Uses `pthread_setschedparam` plus `pthread_setaffinity_np` and
-  logs the values actually obtained at startup.
-- `mlockall(MCL_CURRENT | MCL_FUTURE)` in `RobotBase` before any RT thread
+- **Done 2026-12-13.** One `scheduling:` block in `config.yaml` (policy, priority,
+  nice, cpu per thread name, plus `enabled`, `lock_memory`, `irq_cpu`), applied by
+  `rt::applyThreadConfig(name, fallback, tid)` in `lib/common/ThreadPolicy.*` from
+  `ControlledSubsystemBase::setThreadName()` (keys `left`, `right`), `CanBus::start()`
+  (`can-rx-N`), `Composer` (`composer`), `ImuReader` (`imu-reader`), `TimedRobot`
+  (`main`), `MqttClient` (`mqtt-client`) and `Logger` (`mqtt-logger`). The compiled-in
+  fallback is the old hard-coded value, so a config without the block changes nothing.
+  Every call logs one `[sched] name: fifo/90 cpu=2` line with what was obtained.
+- **Done.** `rt::lockMemory()` in `InitializeHAL` right after `Config::init`, before
+  any thread exists. Needs `RLIMIT_MEMLOCK` unlimited (`ulimit -l unlimited`,
+  `LimitMEMLOCK=infinity`, or `cap_ipc_lock`); otherwise it logs the fix and goes on.| MCL_FUTURE)` in `RobotBase` before any RT thread
   starts. Thread stacks are already bounded (128 to 512 KiB), so the locked
   footprint stays small.
-- Startup check in the health monitor: read `/proc/irq/*/smp_affinity_list`
-  for the `mcp251xfd` and SPI IRQs and warn if they are not on CPU 3.
+- **Done.** `rt::checkIrqPlacement()` at the top of `Robot::robotInit()` reads
+  `/proc/interrupts` and `/proc/irq/N/smp_affinity_list` for every `mcp251*` and
+  `spi` line and warns when one is not on `scheduling.irq_cpu`.
 
-Kernel side (`services/can-rt-tune.service`, oneshot, `After=can-interfaces.service`):
+Kernel side: `services/can-rt-tune` + `can-rt-tune.service` (oneshot, `After=can-interfaces.service`,
+written 2026-12-13, idempotent, skips lines that do not exist). In outline:
 
 ```bash
 # CAN controller and SPI interrupts to CPU 3; on PREEMPT_RT the irq thread follows
@@ -465,16 +471,16 @@ echo 1 > /sys/devices/virtual/workqueue/cpumask
 
 Reserving CPU 1 for the controller takes three layers, all required:
 
-1. **Pin the controller to it.** `CPUAffinity=1` in
-   `services/mercury-controller.service`, and `sched_setscheduler(SCHED_FIFO, 84)`
-   on the control thread in `tools/mercury_controller.cpp` (or `chrt -f 84`
-   in the `services/mercury-controller` wrapper). Its logging and any
-   non-RT helper thread it has should be pinned to CPU 0 from inside the
-   process so they do not share the core. It needs the same `cap_sys_nice`
-   and cgroup RT bandwidth setup that `installation.md` section 3 already
-   describes for `Kuavo`.
-2. **Pin everything else away from it.** `CPUAffinity=0 2 3` in
-   `/etc/systemd/system.conf` makes every service inherit a mask that
+1. **Pin the controller to it.** Done 2026-12-13: `tools/mercury_controller.cpp`
+   takes `-cpu N` (default 1) and `-prio P` (default 84), pins and `mlockall`s the
+   control thread before touching SHM, and records a wake-up latency histogram
+   (p99, max, buckets) printed every 2 s and in the final report. The wrapper passes
+   `MERCURY_CONTROLLER_CPU` / `MERCURY_CONTROLLER_PRIO`; the unit sets `CPUAffinity=1`,
+   `LimitMEMLOCK=infinity` and `AmbientCapabilities=CAP_SYS_NICE CAP_IPC_LOCK`. The
+   process has no helper threads, so nothing else needs pinning away.
+2. **Pin everything else away from it.** Files written 2026-12-13, install is root:
+   `services/system.conf.d/50-kuavo-cpuaffinity.conf` (`CPUAffinity=0 2 3`) and
+   `services/user.slice.d/50-kuavo-cpuaffinity.conf` (`AllowedCPUs=0 2 3`). The first makes every service inherit a mask that
    excludes CPU 1; the `Kuavo` threads then narrow themselves further via
    the `scheduling:` block. User sessions (`user.slice`) get the same mask
    through a drop-in so an ssh login never lands on CPU 1.
@@ -607,9 +613,10 @@ On the Pi, host preparation:
 On the robot, with the E810 bridges still in place:
 
 - Step 0 of 8.2: the 30 minute UDP baseline, taken after the 200 Hz change.
-- The section 6 scheduling work can be applied against that baseline instead
-  of waiting for step 7; attribution is just as clean and it removes one
-  variable from the HAT bring-up.
+- The section 6 scheduling work (code done 2026-12-13) is applied against that
+  baseline instead of waiting for step 7; attribution is just as clean and it
+  removes one variable from the HAT bring-up. The root-level layers are in
+  `installation.md` section 3.4.
 - Read each motor's `can_br` register (RID 35) through the existing 0x7FF
   parameter query so the 1 Mbit/s assumption comes from the motors.
 
@@ -722,8 +729,9 @@ scheduling change can never be confused with a transport change in the numbers.
 | 1. Refactor | **Done 2026-12-12, awaiting approval to commit.** `CanTransport`, `UdpCanTransport`, `CanBus` rename, `can:` config block, per-second `[can]` counter log. 200 Hz constant change included. Verified on the Pi against the simulator services: 26 s run, both buses tx = rx (31,610 and 31,606 frames), zero send failures, zero staleness, clean SIGTERM exit. | nothing |
 | 2. SocketCAN | **Done 2026-12-12.** `SocketCanTransport` (filters, error frames, kernel timestamps), socketcan branch in the CANAPI factory, bus-state decoding and `CAN_BUS_OFF` leg disable, `-can IFNAME` in both simulators, `test_socketcan_transport`, parameter-response dispatch fix. Builds clean; UDP regression unchanged (tx = rx, zero failures). Verified on the Pi on `vcan0`/`vcan1`: transport test all green (2,400/2,400 frames, filters, timestamps), `Kuavo` with `transport: socketcan` against both simulators tx = rx (35,254 / 31,952), injected bus-off disabled only the right leg, clean exit. | 1 |
 | 3. Pi bring-up | HAT fitted, overlays, udev names, `can-interfaces.service`, `can-rt-tune.service`, `can-utils`, loopback test, one-motor test, mixed run, two-leg soak with numbers recorded. Legs on CAN, IMU still on E810 UDP. | 2, hardware |
-| 4. IMU code | `ImuReader` on `CanTransport`, constants fixed to 3 frames / 250 Hz, `ImuSimulator -can`, verified on `vcan0` shared with the left-leg simulator. IMU hardware untouched. | 2 |
+| 4. IMU code | **Done 2026-12-12.** `ImuReader` on `CanTransport` (udp or socketcan from `imu:` config), device layout from the capture (0x515..0x517, 250 Hz, gyro then linear acc), `ImuSimulator` on the same layout with `-can`, dead duplicate `src/subsystems/ImuReader.*` removed. Verified on the Pi: IMU reader on `vcan0` shared with the left-leg simulator at exactly 250 cycles/s, zero out-of-range frames, zero drops, motor buses unaffected (tx = rx); UDP path unchanged. IMU hardware untouched. | 2 |# Plan: CAN over SPI on the Raspberry Pi RT host
 | 5. Cut-over | Scheduling map applied (section 6), IMU wired onto `can0` alongside the left leg and taken off the E810 DTU, `transport: socketcan` default for motors and IMU, shared-bus soak repeated, `installation.md` rewritten for the HAT. | 3, 4 |
+| 6a. Scheduling | **Code done 2026-12-13.** `scheduling:` config block and `rt::applyThreadConfig` on every RT thread (`lib/common/ThreadPolicy.*`), `mlockall` in `RobotBase`, IRQ placement check in `robotInit`, `mercury_controller -cpu 1 -prio 84` with wake-up latency histogram, `can-rt-tune.service`, `mercury-controller.service` affinity and memlock, `system.conf.d` and `user.slice.d` drop-ins. Root-level install (drop-ins, `isolcpus=1` cmdline, `setcap`) and the 6.5 verification are pending; see `installation.md` section 3.4. | none for the code; root on the Pi to activate |
 | 6. Removal | Delete `UdpCanTransport`, `udp:` config, UDP modes of both simulators, UDP simulator services, `ImuCanFrame`. Simulators run on `vcan` only. | 5, one clean week on CAN |
 
 Phases 1, 2 and 4 need no hardware and can start now. Phase 3 is blocked on

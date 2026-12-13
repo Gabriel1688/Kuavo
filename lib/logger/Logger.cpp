@@ -1,3 +1,4 @@
+#include "common/ThreadPolicy.h"
 #include "logger/Logger.h"
 #include "spdlog/spdlog.h"
 #include <cstring>
@@ -39,7 +40,7 @@ void Logger::start() {
     } else {
         // Set thread name for debugging
         pthread_setname_np(thread_id_, "mqtt-logger");
-        
+        rt::applyThreadConfig("mqtt-logger", rt::ThreadSpec{"other", 0, 10, {}}, thread_id_);
         SPDLOG_INFO("MQTT Logger thread started");
     }
     pthread_attr_destroy(&attr);

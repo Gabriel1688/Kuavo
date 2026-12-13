@@ -1,0 +1,59 @@
+#!/bin/bash
+# Kernel-side half of the core map (CAN-over-SPI plan, section 6.4).
+#
+#   CPU 3  CAN appliance: mcp251xfd and SPI interrupt lines and their irq
+#          threads (FIFO 89), the spi0/spi1 message-pump kthreads (FIFO 89),
+#          ksoftirqd/3 (FIFO 87)
+#   CPU 0  everything else the kernel does for us: network, SD card, USB,
+#          WiFi interrupts and the unbound workqueues
+#
+# Idempotent and safe to run without the HAT: lines that do not exist are
+# skipped. Run as root from can-rt-tune.service after can-interfaces.service.
+# Override the cores with CAN_CPU / HOUSEKEEPING_CPU in the unit's Environment.
+
+CAN_CPU="${CAN_CPU:-3}"
+HOUSEKEEPING_CPU="${HOUSEKEEPING_CPU:-0}"
+IRQ_PRIO="${IRQ_PRIO:-89}"
+SOFTIRQ_PRIO="${SOFTIRQ_PRIO:-87}"
+
+irqs_matching() {  # $1 = extended regex on the /proc/interrupts line
+    awk -F: -v re="$1" '$0 ~ re { gsub(/ /, "", $1); if ($1 ~ /^[0-9]+$/) print $1 }' /proc/interrupts
+}
+
+route_irqs() {  # $1 = regex, $2 = cpu
+    for irq in $(irqs_matching "$1"); do
+        if echo "$2" > "/proc/irq/$irq/smp_affinity_list" 2>/dev/null; then
+            echo "irq $irq -> cpu $2"
+        else
+            echo "irq $irq: cannot set affinity (per-CPU or managed line), skipped"
+        fi
+    done
+}
+
+# 1. CAN controller and SPI interrupts to the CAN core; on PREEMPT_RT the irq
+#    thread follows the line's affinity.
+route_irqs 'mcp251|spi' "$CAN_CPU"
+
+# 2. Their irq threads and the SPI message pumps above our can-rx threads.
+for t in $(pgrep -f '^irq/[0-9]+-(mcp251|spi)'); do
+    chrt -f -p "$IRQ_PRIO" "$t" && echo "irq thread $t -> fifo/$IRQ_PRIO"
+done
+for t in $(pgrep -x 'spi0|spi1|spi[0-9]'); do
+    chrt -f -p "$IRQ_PRIO" "$t" && taskset -pc "$CAN_CPU" "$t" > /dev/null && \
+        echo "spi pump $t -> fifo/$IRQ_PRIO cpu $CAN_CPU"
+done
+
+# 3. The CAN core's softirq thread sits between the irq threads and can-rx.
+for t in $(pgrep -x "ksoftirqd/$CAN_CPU"); do
+    chrt -f -p "$SOFTIRQ_PRIO" "$t" && echo "ksoftirqd/$CAN_CPU $t -> fifo/$SOFTIRQ_PRIO"
+done
+
+# 4. Network, storage, USB and WiFi interrupts to the housekeeping core.
+route_irqs 'genet|eth0|mmc|xhci|brcmf|dwc|usb|uart|pl011|v3d|vc4|dma' "$HOUSEKEEPING_CPU"
+
+# 5. Unbound workqueues to the housekeeping core (mask, not list).
+printf '%x\n' $((1 << HOUSEKEEPING_CPU)) > /sys/devices/virtual/workqueue/cpumask 2>/dev/null && \
+    echo "unbound workqueues -> cpu $HOUSEKEEPING_CPU"
+
+echo "can-rt-tune done"
+exit 0

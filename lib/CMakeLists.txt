@@ -35,6 +35,7 @@ add_library(framework
         common/Notifier.cpp
         common/FdEvent.cpp
         common/Config.cpp
+        common/ThreadPolicy.cpp
 
         ds/DSControlWord.cpp
         ds/FRCDriverStation.cpp

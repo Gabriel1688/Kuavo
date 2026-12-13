@@ -112,3 +112,28 @@ driver_station:
     4: "disable_right_leg"
     lb_rb: "enable_all_motors"
     back_start: "emergency_stop"
+
+# --- Scheduling (CAN-over-SPI plan, section 6) ---
+# Policy, priority and CPU for every real-time thread, applied where the thread
+# is created (rt::applyThreadConfig). Core map for the Pi 4:
+#   CPU 0  housekeeping: main loop, MQTT, DriverStation, network IRQs
+#   CPU 1  mercury_controller alone (pinned by its service, isolcpus=1)
+#   CPU 2  left leg, right leg (90) above the Composer (85)
+#   CPU 3  CAN appliance: mcp251xfd/SPI IRQ threads (89, can-rt-tune.service),
+#          can-rx-0/1 (88), ksoftirqd/3 (87), imu-reader (80)
+# Rule on a shared core: the producer sits above its consumer.
+# cpu may be a single number or a list; omit it to leave the affinity alone.
+scheduling:
+  enabled: true
+  lock_memory: true           # mlockall(MCL_CURRENT|MCL_FUTURE) in the robot process
+  irq_cpu: 3                  # startup check warns if mcp251xfd/SPI IRQs are elsewhere
+  threads:
+    main:        { policy: fifo,  priority: 75, cpu: 0 }
+    left:        { policy: fifo,  priority: 90, cpu: 2 }
+    right:       { policy: fifo,  priority: 90, cpu: 2 }
+    composer:    { policy: fifo,  priority: 85, cpu: 2 }
+    can-rx-0:    { policy: fifo,  priority: 88, cpu: 3 }
+    can-rx-1:    { policy: fifo,  priority: 88, cpu: 3 }
+    imu-reader:  { policy: fifo,  priority: 80, cpu: 3 }
+    mqtt-client: { policy: other, nice: 10,     cpu: 0 }
+    mqtt-logger: { policy: other, nice: 10,     cpu: 0 }

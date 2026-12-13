@@ -193,6 +193,38 @@ void Config::load(const std::string &yamlPath) {
         }
     }
 
+    // ---- Scheduling ----------------------------------------------------------
+    if (root["scheduling"]) {
+        auto sc = root["scheduling"];
+        if (sc["enabled"])
+            m_scheduling.enabled = sc["enabled"].as<bool>();
+        if (sc["lock_memory"])
+            m_scheduling.lockMemory = sc["lock_memory"].as<bool>();
+        if (sc["irq_cpu"])
+            m_scheduling.irqCpu = sc["irq_cpu"].as<int>();
+        if (sc["threads"]) {
+            for (auto it = sc["threads"].begin(); it != sc["threads"].end(); ++it) {
+                ThreadSched ts;
+                auto t = it->second;
+                if (t["policy"])
+                    ts.policy = t["policy"].as<std::string>();
+                if (t["priority"])
+                    ts.priority = t["priority"].as<int>();
+                if (t["nice"])
+                    ts.nice = t["nice"].as<int>();
+                if (t["cpu"]) {
+                    if (t["cpu"].IsSequence()) {
+                        for (auto c = t["cpu"].begin(); c != t["cpu"].end(); ++c)
+                            ts.cpus.push_back(c->as<int>());
+                    } else {
+                        ts.cpus.push_back(t["cpu"].as<int>());
+                    }
+                }
+                m_scheduling.threads[it->first.as<std::string>()] = ts;
+            }
+        }
+    }
+
     // ---- Data Logger --------------------------------------------------------
     if (root["data_logger"]) {
         auto dl = root["data_logger"];

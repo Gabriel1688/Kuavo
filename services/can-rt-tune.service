@@ -1,0 +1,17 @@
+[Unit]
+Description=Route CAN/SPI interrupts to the CAN core and prioritise their threads
+Documentation=file:///home/gabriel/work/Kuavo/doc/refactor/CAN-over-SPI/plan.md
+After=can-interfaces.service
+Wants=can-interfaces.service
+Before=Kuavo.service mercury-controller.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The core map of plan section 6.2; change here, not in the script.
+Environment=CAN_CPU=3
+Environment=HOUSEKEEPING_CPU=0
+ExecStart=/usr/local/bin/can-rt-tune
+
+[Install]
+WantedBy=multi-user.target
