@@ -1,0 +1,15 @@
+[Unit]
+Description=Virtual CAN interfaces for hardware-free Kuavo runs (vcan0, vcan1)
+Documentation=file:///home/gabriel/work/Kuavo/doc/refactor/CAN-over-SPI/plan.md
+Before=damiao-simulator-left.service damiao-simulator-right.service imu-simulator.service Kuavo.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment="KUAVO_VCAN_IFACES=vcan0 vcan1"
+ExecStart=/sbin/modprobe vcan
+ExecStart=/bin/sh -c 'for i in $KUAVO_VCAN_IFACES; do ip link add $i type vcan 2>/dev/null || true; ip link set up $i; done'
+ExecStop=/bin/sh -c 'for i in $KUAVO_VCAN_IFACES; do ip link del $i 2>/dev/null || true; done'
+
+[Install]
+WantedBy=multi-user.target

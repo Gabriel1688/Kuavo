@@ -589,3 +589,23 @@ sudo systemctl restart mosquitto
 sudo ufw allow 1883/tcp
 sudo ufw allow 9001/tcp
 ```
+
+## 7. Virtual CAN interfaces (hardware-free SocketCAN runs)
+
+`vcan0` and `vcan1` let the whole stack run on `transport: socketcan` without
+the HAT: the simulators take `-can vcan0` / `-can vcan1`, `Kuavo` uses the
+`can.buses[].interface` names, and `tools/test_socketcan_transport vcan0`
+checks the transport alone. The interfaces do not survive a reboot unless the
+unit below is installed.
+
+```bash
+cd /home/gabriel/work/Kuavo
+sudo install -m 644 services/vcan-interfaces.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now vcan-interfaces
+ip -br link show type vcan        # vcan0 and vcan1 UNKNOWN (up)
+```
+
+`sudo systemctl stop vcan-interfaces` deletes them again. The unit is ordered
+before the simulator services and `Kuavo.service`, so a simulator unit that is
+switched to `-can` finds its interface at boot.
