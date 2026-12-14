@@ -55,17 +55,46 @@ The MEVITA facts above come from `scripts/mevita_main.py`, `scripts/parameters.p
 sizes and the algorithm are not stated in that repository; legged_gym's default
 is PPO with a [512, 256, 128] ELU actor, which is what section 4.5 budgets for.
 
+## 2a. Reference: wty-yy/unitree_cpp_deploy (MIT for its own code, Apache-2.0 for the Unitree parts)
+
+A Go2 deployment built on `unitree_rl_lab`'s C++ controller, run on the robot's
+Orin NX (aarch64) or an external Linux PC over Ethernet, with no ROS. It is the
+closest existing code to what this plan builds: a single C++ process, ONNX
+Runtime on an Arm CPU, Isaac Lab policies, and a configuration-driven state
+machine. Where MEVITA gives the control structure, this gives the program
+structure.
+
+| Topic | unitree_cpp_deploy | Kuavo PoC |
+|---|---|---|
+| Process | one `go2_ctrl` binary; `main()` opens the DDS channel, refuses to start if another process owns the command channel, starts the FSM, then sleeps | `mercury_controller`: same shape; the SHM segment already acts as the single-owner check |
+| Loop | FSM ticked by a `RecurrentThread` (1 kHz in the parent); the RL state steps the environment at `step_dt` | the existing 200 Hz loop; policy every 4th cycle (4.1) |
+| Inference | `isaaclab::OrtRunner`, ONNX Runtime C++ API, aarch64 1.16 build from a third-party release; session with default thread settings, tensors rebuilt per call | ONNX Runtime from the official aarch64 tarball with the real-time settings of 4.5 |
+| Policy packaging | one directory per policy: `exported/policy.onnx` + `params/deploy.yaml`; README rule: replace both together | same layout: `policy.onnx` + `policy.yaml`, paired by a hash (4.5) |
+| State machine | `config.yaml` lists the states: `Passive`, `FixStand` (per-joint `kp`, `kd`, pose keyframes `qs` at times `ts`), `FixSquat`, and `RLBase` states each with a `policy_dir`; multi-policy selection from the joystick | IDLE / STANDBY / STAND / POLICY / FAULT (4.7); STAND's ramp is written as `qs` / `ts` keyframes in the same style, and more than one POLICY entry is allowed so a standing and a walking policy can be selected without a rebuild |
+| Extras | per-run data logging to file, `fixed_command` for scripted velocity tests, optional UDP broadcast of joint positions, `velocity_command_damping` | logging goes through the existing MQTT logger; `fixed_command` is adopted for R2 and R4 so a test is repeatable without a joystick |
+| Joint order | SDK motor order, `joint_ids_map` in `deploy.yaml` | device-ID order with `joint_ids_map` in the sidecar |
+| Dependencies | unitree_sdk2 (DDS), Boost program_options, yaml-cpp, Eigen, fmt, spdlog | yaml-cpp and Eigen are already in the build; no DDS |
+
+What is not carried over: the DDS transport and Unitree SDK types, the GPU
+build of ONNX Runtime (the Pi has no CUDA; the CPU tarball is used), and the
+1 kHz tick (the Damiao bus is scheduled at 200 Hz by `Kuavo`).
+
+Facts from `deploy/robots/go2/main.cpp`, `CMakeLists.txt`, `config/config.yaml`
+and the README on the `go2` branch, and from `unitree_rl_lab`'s
+`deploy/include/isaaclab/algorithms/algorithms.h`, `FSM/CtrlFSM.h`,
+`envs/manager_based_rl_env.h` and the G1 `deploy.yaml`.
+
 ## 2b. Reference C++ deployments surveyed (2026-12-13)
 
-MEVITA fixes the control structure and the safety rules but its on-robot code
-is Python; the inference and configuration layer of this plan follows the C++
-deployments below instead. Facts were read from their sources, not only from
-READMEs.
+MEVITA (2) fixes the control structure and the safety rules and
+`unitree_cpp_deploy` (2a) the program structure; the inference and configuration
+layer of this plan follows the C++ deployments below. Their on-robot code
+was read from source, not only from READMEs.
 
 | Project | Licence | Engine | ROS | Loop | Taken for Kuavo |
 |---|---|---|---|---|---|
 | `unitreerobotics/unitree_rl_lab` (Go2, H1, G1) | Apache-2.0 | ONNX Runtime C++, 108-line `isaaclab::OrtRunner`; 1.22 x64 vendored, aarch64 is a tarball swap | none | 1 kHz FSM tick on a `RecurrentThread`; policy `step_dt: 0.02` | the `deploy.yaml` schema: observation terms with `scale` and `history_length`, `joint_ids_map`, `stiffness`, `damping`, `default_joint_pos`, action `scale` and `offset`; it is what Isaac Lab exports |
-| `wty-yy/unitree_cpp_deploy` (Go2) | MIT (own code) | same wrapper; aarch64 ORT 1.16 from a third-party build | none | same | multi-policy FSM and fixed-command runs; nothing beyond its parent for this plan |
+| `wty-yy/unitree_cpp_deploy` (Go2) | MIT (own code) | same wrapper; aarch64 ORT 1.16 from a third-party build | none | same | program structure, policy directory layout, `config.yaml` state list with `qs`/`ts` keyframes, `fixed_command`; detailed in 2a |
 | `fan-ziqi/rl_sar` (quadrupeds, G1, GR1, wheeled) | Apache-2.0 | ONNX Runtime or LibTorch chosen by file extension; `SetIntraOpNumThreads(1)`, `ORT_ENABLE_EXTENDED`; downloads the official aarch64 tarball | optional (`./build.sh -m`) | control thread at `dt`, policy thread at `dt × decimation`, queue between them, `try_lock` returns the previous action if inference is busy | the 387-line `inference_runtime` as the wrapper model; config keys `rl_kp`, `rl_kd`, `torque_limits`, `joint_mapping`, `clip_actions_*` |
 | `limxdynamics/humanoid-rl-deploy-cpp` | Apache-2.0 | ONNX Runtime 1.10, x86 only | runtime free, colcon build | 1 kHz, policy every 10th tick, 102 obs × 5 history | history-stacked observation handling for a humanoid |
 
@@ -127,7 +156,7 @@ New code lives in `lib/policy/` and is linked into the controller:
 | `lib/policy/AttitudeFilter.h/.cpp` | Mahony complementary filter on gyro and accelerometer, outputs a quaternion and projected gravity |
 | `lib/policy/ObservationBuilder.h/.cpp` | `SensorData` + command + last action → scaled, clipped observation vector; owns the per-joint default pose and scales |
 | `lib/policy/PolicyRuntime.h/.cpp` | state machine, decimation, action post-processing, safety clamps, produces the `Command` |
-| `tools/mercury_controller.cpp` | `-policy DIR` selects the runtime instead of the sinusoid; the periodic line gains `infer_us` |
+| `tools/mercury_controller.cpp` | `-config FILE` loads the state list, gains, keyframes and policy directories (2a); the periodic line gains `infer_us` |
 | `tools/export_policy.py` | offline only: checkpoint → `policy.onnx` + `policy.yaml` sidecar + golden vectors |
 | `tools/test_policy_runtime.cpp` | golden-vector check of `OnnxPolicy`, `infer_us` benchmark, attitude filter against the IMU capture, state machine and clamp tests on synthetic `SensorData` |
 
@@ -259,7 +288,10 @@ together.
 
 The pose checks and ramps mirror MEVITA's STANDBY → STANDBY2 → STANDUP → WALK
 sequence and its start-up refusals (temperature, torque, velocity and position
-sanity before enabling).
+sanity before enabling). The states and their gains, keyframes and policy
+directories are listed in the controller's configuration file as in
+`unitree_cpp_deploy`'s `config.yaml` (2a), so a policy or a pose change needs
+no rebuild.
 
 ## 5. Safety
 
