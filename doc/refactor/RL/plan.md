@@ -1,6 +1,6 @@
 # PoC plan: RL locomotion policy on the Kuavo controller core
 
-Status: proposal, 2026-12-13. Companion to `doc/refactor/CAN-over-SPI/plan.md`,
+Status: proposal, 2026-12-13, inference engine fixed to ONNX Runtime the same day. Companion to `doc/refactor/CAN-over-SPI/plan.md`,
 whose section 6 reserves CPU 1 of the Raspberry Pi 4 for `mercury_controller`.
 This plan puts a learned locomotion policy inside that process, on that core.
 
@@ -15,7 +15,8 @@ Constraints that shape everything below:
 
 - **No ROS and no Python on the robot.** The runtime is C++ in the existing
   process. Python is used only offline, on a training workstation, to train the
-  policy and to export it to a plain binary file that the C++ runtime loads.
+  policy and to export it to ONNX, which the C++ runtime loads through ONNX
+  Runtime (4.5).
 - **CPU 1 only.** The controller already runs there alone at FIFO 84 with a
   wake-up p99 under 20 µs and max 109 µs under load (CAN plan, 6.5). The
   policy must fit inside the 5 ms period with the rest of the loop, leaving
@@ -29,8 +30,9 @@ Constraints that shape everything below:
 
 MEVITA is an open-source 10-joint biped (5 per leg, no ankle roll) with
 T-MOTOR AK actuators in MIT mode on two CAN-USB adapters, a Livox Mid-360 whose
-IMU drives the controller, and a Jetson Orin Nano running a Python 3 / ROS 1
-node that executes a TorchScript policy on the CPU. What carries over, and what
+IMU drives the controller, and an onboard PC running a Python 3 / ROS 1
+node that executes a TorchScript policy on the CPU (`torch.jit.load`, 50 Hz).
+There is no C++ controller in that repository. What carries over, and what
 does not:
 
 | Topic | MEVITA | Kuavo PoC |
@@ -42,7 +44,7 @@ does not:
 | Action | target = default + 0.2 × action, clip ±100 | target = default + scale × action, scale from training, plus rate and range clamps (4.3) |
 | PD gains | Kp [70, 100, 100, 100, 30], Kd [2, 3, 3, 3, 0.5] per leg | per-joint from the training config; Damiao MIT accepts Kp 0 to 500, Kd 0 to 5 |
 | Attitude | quaternion from the Livox IMU | the LPMS-IG1 streams gyro and acceleration only (3 frames at 250 Hz); projected gravity comes from an onboard attitude filter (4.4) |
-| Compute | Jetson Orin Nano, PyTorch on CPU | Cortex-A72 at 1.5 GHz, NEON; plain C++ MLP with Eigen (4.5) |
+| Compute | onboard PC, PyTorch TorchScript on CPU from Python | Cortex-A72 at 1.5 GHz; ONNX Runtime C++ on CPU 1 (4.5) |
 | Middleware | ROS 1 topics, rospy, Python | none; shared memory and the existing DriverStation packet over MQTT |
 | State machine | STANDBY → STANDBY2 → STANDUP (1 s ramp) → WALK; gains ramp 0 to full in 3 s | same shape (4.7) |
 | Safety | zero gains on missing or stale IMU (> 0.1 s) or tilt (R[2][2] < 0.6); temperature cut-off at 80 °C; URDF joint limits clamp the reference | same checks plus the existing heartbeat and staleness logic of `Legged`, `controller_emergency_stop`, action rate limit, torque clamp (section 5) |
@@ -52,6 +54,27 @@ The MEVITA facts above come from `scripts/mevita_main.py`, `scripts/parameters.p
 `scripts/mevita_utils.py` and the paper (arXiv 2508.17684). The network layer
 sizes and the algorithm are not stated in that repository; legged_gym's default
 is PPO with a [512, 256, 128] ELU actor, which is what section 4.5 budgets for.
+
+## 2b. Reference C++ deployments surveyed (2026-12-13)
+
+MEVITA fixes the control structure and the safety rules but its on-robot code
+is Python; the inference and configuration layer of this plan follows the C++
+deployments below instead. Facts were read from their sources, not only from
+READMEs.
+
+| Project | Licence | Engine | ROS | Loop | Taken for Kuavo |
+|---|---|---|---|---|---|
+| `unitreerobotics/unitree_rl_lab` (Go2, H1, G1) | Apache-2.0 | ONNX Runtime C++, 108-line `isaaclab::OrtRunner`; 1.22 x64 vendored, aarch64 is a tarball swap | none | 1 kHz FSM tick on a `RecurrentThread`; policy `step_dt: 0.02` | the `deploy.yaml` schema: observation terms with `scale` and `history_length`, `joint_ids_map`, `stiffness`, `damping`, `default_joint_pos`, action `scale` and `offset`; it is what Isaac Lab exports |
+| `wty-yy/unitree_cpp_deploy` (Go2) | MIT (own code) | same wrapper; aarch64 ORT 1.16 from a third-party build | none | same | multi-policy FSM and fixed-command runs; nothing beyond its parent for this plan |
+| `fan-ziqi/rl_sar` (quadrupeds, G1, GR1, wheeled) | Apache-2.0 | ONNX Runtime or LibTorch chosen by file extension; `SetIntraOpNumThreads(1)`, `ORT_ENABLE_EXTENDED`; downloads the official aarch64 tarball | optional (`./build.sh -m`) | control thread at `dt`, policy thread at `dt × decimation`, queue between them, `try_lock` returns the previous action if inference is busy | the 387-line `inference_runtime` as the wrapper model; config keys `rl_kp`, `rl_kd`, `torque_limits`, `joint_mapping`, `clip_actions_*` |
+| `limxdynamics/humanoid-rl-deploy-cpp` | Apache-2.0 | ONNX Runtime 1.10, x86 only | runtime free, colcon build | 1 kHz, policy every 10th tick, 102 obs × 5 history | history-stacked observation handling for a humanoid |
+
+Ruled out: `Renkunzhao/legged_rl_deploy` (ROS 2 required, no licence file),
+`unitree_rl_gym`'s C++ G1 deploy (LibTorch).
+
+What none of them do, and this plan must (4.5): set the ONNX Runtime thread
+and spinning options, pre-bind tensors, warm up, lock memory, or give the loop
+a real-time priority and core. `mercury_controller` already has the last two.
 
 ## 3. Facts about the Kuavo side that the plan relies on
 
@@ -73,7 +96,7 @@ is PPO with a [512, 256, 128] ELU actor, which is what section 4.5 budgets for.
   which value the motors are configured with must be read back (RID 23, TMAX)
   before any torque-related clamp is trusted.
 - The Pi has Eigen 3.4 (system package and the build's own FetchContent copy),
-  g++ 14, no ONNX Runtime, no libtorch. 8 GB RAM. `libMercury_Controller.so`
+  g++ 14, no ONNX Runtime yet (official aarch64 tarball to install, R0), no libtorch. 8 GB RAM. `libMercury_Controller.so`
   and the DynaCoRE libraries (RBDL, URDF, filters) are installed in
   `/usr/local/lib`, so a model-based controller exists as a comparison path.
 - Joint names, axis conventions, zero offsets and travel limits of the 12
@@ -100,13 +123,13 @@ New code lives in `lib/policy/` and is linked into the controller:
 
 | File | Role |
 |---|---|
-| `lib/policy/MlpPolicy.h/.cpp` | load a `.kpol` file (4.5), hold the layers as Eigen matrices, `forward(const float* obs, float* act)` with no allocation |
+| `lib/policy/OnnxPolicy.h/.cpp` | ONNX Runtime session with the options of 4.5, tensors bound once over the controller buffers, `forward()` with no allocation; `MlpPolicy` (Eigen) behind the same interface as the fallback |
 | `lib/policy/AttitudeFilter.h/.cpp` | Mahony complementary filter on gyro and accelerometer, outputs a quaternion and projected gravity |
 | `lib/policy/ObservationBuilder.h/.cpp` | `SensorData` + command + last action → scaled, clipped observation vector; owns the per-joint default pose and scales |
 | `lib/policy/PolicyRuntime.h/.cpp` | state machine, decimation, action post-processing, safety clamps, produces the `Command` |
-| `tools/mercury_controller.cpp` | `-policy FILE` selects the runtime instead of the sinusoid; the periodic line gains `infer_us` |
-| `tools/export_policy.py` | offline only: TorchScript or ONNX → `.kpol` plus golden vectors |
-| `tools/test_policy_runtime.cpp` | golden-vector check of `MlpPolicy`, attitude filter against the IMU capture, state machine and clamp tests on synthetic `SensorData` |
+| `tools/mercury_controller.cpp` | `-policy DIR` selects the runtime instead of the sinusoid; the periodic line gains `infer_us` |
+| `tools/export_policy.py` | offline only: checkpoint → `policy.onnx` + `policy.yaml` sidecar + golden vectors |
+| `tools/test_policy_runtime.cpp` | golden-vector check of `OnnxPolicy`, `infer_us` benchmark, attitude filter against the IMU capture, state machine and clamp tests on synthetic `SensorData` |
 
 ### 4.2 Observation (46 values, 50 Hz)
 
@@ -157,30 +180,61 @@ one IMU period. If the filter proves insufficient, the fallback is to switch
 the IMU to a mode that streams its own quaternion (one more CAN frame per
 cycle, about 3 percent of the shared bus) and make the filter optional.
 
-### 4.5 Inference in plain C++
+### 4.5 Inference with ONNX Runtime
 
-The actor is an MLP; legged_gym's default is 46 → 512 → 256 → 128 → 12 with ELU.
-That is about 190 k multiply-adds, or roughly 40 to 150 µs on one Cortex-A72
-core at 1.5 GHz in float32 with Eigen's NEON path, well inside the 5 ms period
-even if it ran every cycle. No ONNX Runtime or libtorch is needed, which keeps
-the controller's dependencies to what the Pi already has.
+The policy is exported from the trainer with `torch.onnx.export` and run on
+the Pi by ONNX Runtime's C++ API. Microsoft publishes an official CPU-only
+`onnxruntime-linux-aarch64-<ver>.tgz` with every release (1.32.0 as of this
+plan), so the Pi needs no third-party build and no compile; the tarball is
+unpacked under `/usr/local/onnxruntime` and the controller links
+`libonnxruntime.so`. This is the engine every surveyed C++ deployment uses
+(section 2b), which keeps the export path standard and lets the same `.onnx`
+file drive the MuJoCo sim-to-sim harness and the robot.
 
-Policy file `.kpol` (little-endian, written by `tools/export_policy.py`):
+The actor legged_gym exports by default is 46 → 512 → 256 → 128 → 12 with ELU,
+about 190 k multiply-adds. Through ONNX Runtime on one Cortex-A72 core at
+1.5 GHz that is expected at 100 to 300 µs per inference, measured in R0; the
+5 ms period has room for it even every cycle. A recurrent actor (LSTM or GRU
+history) or an observation estimator in front of the actor runs unchanged,
+which a hand-written MLP would not.
+
+ONNX Runtime on an isolated real-time core needs settings none of the surveyed
+projects apply; they are the difference between a benign library and four
+spinning threads next to the controller:
+
+| Setting | Value | Why |
+|---|---|---|
+| `SetIntraOpNumThreads(1)`, `SetInterOpNumThreads(1)` | one thread each | the default pool is one thread per physical core and would place three extra workers on CPU 1 |
+| `session.intra_op.allow_spinning`, `session.inter_op.allow_spinning` | `"0"` | ORT workers spin by default while idle |
+| `SetExecutionMode(ORT_SEQUENTIAL)` | sequential | no inter-op pool is created at all |
+| `SetGraphOptimizationLevel(ORT_ENABLE_ALL)` | at load | fused MatMul + activation; done once, offline-equivalent |
+| `Ort::IoBinding` with input and output tensors created once over the controller's own buffers | bound at load | `Run()` then allocates nothing per call; the surveyed wrappers rebuild the input vector, output tensor and `MemoryInfo` on every call |
+| warm-up: 16 inferences at load, before STANDBY | at load | first calls allocate arenas and pick kernels |
+| `mlockall(MCL_CURRENT \| MCL_FUTURE)` after session creation | at load | the controller already locks memory; the order matters so the arena pages are included |
+| `Ort::Env` logging at `ORT_LOGGING_LEVEL_WARNING`, no profiling | at load | no I/O from the control thread |
+
+Sidecar file `policy.yaml` next to `policy.onnx`, written by
+`tools/export_policy.py` in the schema of `unitree_rl_lab`'s `deploy.yaml`
+extended with what Kuavo needs:
 
 | Field | Content |
 |---|---|
-| magic, version | `KPOL`, 1 |
-| joints | 12, with the device-ID order, per-joint `q_default`, `kp`, `kd`, travel limits, sign |
-| observation layout | list of (slice name, size, scale) in order; lets the loader refuse a policy whose layout the builder does not know |
-| action | `action_scale`, clip, `max_step` |
-| imu | mounting rotation 3×3, gyro scale, filter gains |
-| layers | count, then per layer: in, out, activation id, row-major float32 weights, biases |
-| golden | 8 observation vectors and their expected actions from the Python model |
-| crc32 | over everything above |
+| `step_dt`, `decimation` | 0.02 and 4; the loader refuses a policy whose rate differs from the loop's |
+| `joints` | 12 names in device-ID order, with `joint_ids_map`, per-joint `sign`, `default_joint_pos`, `stiffness`, `damping`, travel limits |
+| `observations` | ordered terms with `scale` and `history_length` (`base_ang_vel`, `projected_gravity`, `velocity_commands`, `joint_pos_rel`, `joint_vel_rel`, `last_action`, `standing`); the builder refuses a term it does not know |
+| `actions` | `JointPositionAction` with `scale`, `offset`, `clip`, plus `max_step` for the rate limit |
+| `imu` | mounting rotation 3×3, gyro scale, filter gains |
+| `golden` | 8 observation vectors and their expected actions from the Python model, tolerance |
+| `sha256` | of `policy.onnx`, so the sidecar cannot be paired with the wrong graph |
 
-`MlpPolicy::load` checks magic, version, dimensions, CRC and runs the golden
-vectors; any mismatch refuses the policy before the robot is enabled. The
-export script is the only Python in the pipeline and never runs on the Pi.
+`PolicyRuntime::load` checks the hash, the dimensions against the ONNX input
+and output shapes, the rate, and runs the golden vectors through the session;
+any mismatch refuses the policy before the robot is enabled. The export script
+is the only Python in the pipeline and never runs on the Pi.
+
+A plain Eigen MLP loader remains the fallback only if the ONNX Runtime
+dependency fails on the Pi (glibc, build or licence surprises); it would read
+the same sidecar.
 
 ### 4.6 User command path
 
@@ -239,16 +293,18 @@ Owned by whoever runs the training workstation; the PoC needs these outputs:
    and a 10 to 25 ms command latency (two CAN round trips plus the SHM hop).
 3. A standing-and-balance task first, then velocity tracking; PPO with the
    default actor.
-4. A MuJoCo sim-to-sim check driven by the exported `.kpol` through a small
-   C++ harness (MuJoCo has a C API), so that the file the robot loads is the
-   file that was checked, not the TorchScript module.
-5. `tools/export_policy.py` to write the `.kpol` and the golden vectors.
+4. A MuJoCo sim-to-sim check driven by the exported `policy.onnx` and its
+   sidecar through a small C++ harness (MuJoCo has a C API) using the same
+   `PolicyRuntime`, so that the file the robot loads is the file that was
+   checked, not the PyTorch module.
+5. `tools/export_policy.py` to write `policy.onnx`, the sidecar and the golden
+   vectors.
 
 ## 7. Phases and gates
 
 | Phase | Work | Gate |
 |---|---|---|
-| R0 Infrastructure | `MlpPolicy` + loader + golden test with a random-weight network exported from Python; `AttitudeFilter` + offline test on `test/LPMS_IG2.csv`; `UserCommand` block and `Robot` writer; `-policy` option and `infer_us` in the controller's periodic line | tests pass on the Pi; controller runs on CPU 1 with the policy loaded and mode 0, wake-up p99 unchanged, `infer_us` recorded |
+| R0 Infrastructure | ONNX Runtime installed on the Pi; `PolicyRuntime` loader + golden test with a random-weight network exported from Python; `infer_us` measured on CPU 1 with the session options of 4.5, with and without `cangen` and `stress-ng` load; `AttitudeFilter` + offline test on `test/LPMS_IG2.csv`; `UserCommand` block and `Robot` writer; `-policy DIR` option | tests pass on the Pi; controller runs on CPU 1 with the policy loaded and mode 0; no thread other than the controller appears on CPU 1 (`ps -eLo psr`); wake-up p99 unchanged; `infer_us` p99 under 500 µs |
 | R1 PD-only standing | STANDBY → STAND with the PD only, against the Damiao simulators on `vcan0`/`vcan1`, then on the robot on the stand | 10 min on the stand at full gains, no FAULT, joint error under 0.05 rad |
 | R2 Policy in the loop, no robot | trained standing policy; sim-to-sim in MuJoCo through the C++ harness; on the Pi against the simulators with recorded IMU replay | identical actions to the Python model on the golden set; MuJoCo stands 60 s under pushes; controller cycle max under 1 ms with inference |
 | R3 Robot on the stand | POLICY state with feet off the ground, half gains then full gains | no FAULT in 5 min, actions within the rate limit, no motor over 60 °C |
@@ -289,8 +345,9 @@ the robot. R2 waits for the first trained policy and the URDF.
 | Risk | Impact | Mitigation |
 |---|---|---|
 | Attitude filter drift or lag with the gyro-and-acceleration IMU mode | wrong projected gravity, falls | offline test on the real capture; fallback to the device quaternion (4.4) |
-| Joint order or sign mismatch between training and robot | immediate wrong motion | header-encoded order and signs checked at load; R1 PD-only phase shows each joint's direction before any policy runs |
+| Joint order or sign mismatch between training and robot | immediate wrong motion | sidecar order, signs and ONNX hash checked at load; R1 PD-only phase shows each joint's direction before any policy runs |
 | Sim-to-real gap (latency, motor model) | unstable on hardware although stable in MuJoCo | randomise latency and strength in training; start on the stand at half gains; rate limit |
 | Shared-memory version bump | old `Kuavo` with new controller refuses to attach | both rebuilt and installed together; the version check already exists |
-| CPU 1 budget | missed 5 ms deadlines | measured in R0 before any policy; the MLP is two orders of magnitude below the budget |
+| CPU 1 budget | missed 5 ms deadlines | measured in R0 before any policy; `infer_us` histogram; ORT threads pinned to one and spinning off, else fall back to the Eigen MLP |
+| ONNX Runtime on the Pi (glibc, tarball, 15 to 20 MB library) | R0 blocked | official aarch64 tarball first; Eigen MLP fallback reads the same sidecar |
 | T_MAX mismatch (18 versus 54 N·m) | torque clamp either useless or over-restrictive | read RID 23 from every motor before R1 |
