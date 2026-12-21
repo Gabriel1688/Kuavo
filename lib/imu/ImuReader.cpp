@@ -138,6 +138,7 @@ void ImuReader::run() {
             m_framesReceived.fetch_add(1, std::memory_order_relaxed);
             const int offset = static_cast<int>(msg.id - m_baseId);
 
+            // Frame layout is mirrored in tools/can_analysis/can_mcap/decoders.py (offline MCAP converter); change both.
             float f0, f1;
             std::memcpy(&f0, &msg.data[0], sizeof(float));
             std::memcpy(&f1, &msg.data[4], sizeof(float));

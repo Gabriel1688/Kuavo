@@ -47,6 +47,8 @@ void Motor::updateState(int status, double q, double dq, double tau, int tmos, i
 }
 
 
+// The MIT command packing (setMitControl), this feedback layout and parseMotorParamData are
+// mirrored in tools/can_analysis/can_mcap/decoders.py (offline MCAP converter); change both.
 StateResult Motor::parseMotorStateData(const std::vector<uint8_t> &data) {
     if (data.size() < 8) {
         return {0, 0, 0, 0, 0, false};

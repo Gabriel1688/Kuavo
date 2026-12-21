@@ -7,6 +7,7 @@
 extern "C" {
 
 /*********CAN Application ID Defines***********/
+// Control payloads (FB/FC/FD/FE) are mirrored in tools/can_analysis/can_mcap/decoders.py; change both.
 const int CMD_API_GET_MOTOR_STATUS = 0x01;                // Get Motor Status
 const int CMD_API_GET_MOTOR_PARAMETERS = 0x02;            // Get Motor Register Parameters
 const int CMD_API_SAVE_MOTOR_PARAMETERS = 0x03;           // Save Motor Register Parameters to flash
