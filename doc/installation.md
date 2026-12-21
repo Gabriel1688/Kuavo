@@ -2,114 +2,93 @@
 
 ## 1. Controller Service
 
-The controller is managed by a systemd unit file so it starts automatically on boot.
+The robot's whole-body controller is `dracobip_service` from the `IJRR_WBLC_DracoBip` repository (checked out beside this one as `../IJRR_WBLC_DracoBip`). It is the only process that creates and writes the shared-memory segment; Kuavo's `Robot` attaches to it as the consumer. The systemd unit that starts it on the robot lives in this repository, `services/dracobip-service.service`, because the unit is part of the robot's core map (CAN units, CPU-affinity drop-in) that this repository owns.
+
+### 1.0 Prerequisites
+
+- **DracoBip first.** Build and install the controller on the robot before anything in this section:
+
+  ```bash
+  cd ../IJRR_WBLC_DracoBip
+  cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDRACOBIP_BUILD_SIM=OFF -DKUAVO_INCLUDE_DIR=$PWD/../Kuavo/include
+  cmake --build build -j4
+  sudo cmake --install build          # puts dracobip_service and shm_inspect in /usr/local/bin
+  ```
+
+  DracoBip compiles against `Kuavo/include/mercury_shm.h` (layout v7); the header is the contract and lives here.
+- **Kuavo needs nothing from DracoBip.** Kuavo's own build fetches its dependencies (spdlog, Eigen, nlohmann json, libwebsockets, yaml-cpp) at configure time and has no simulator; it builds on a machine with no DynaCoRE install.
+- **One producer only.** If the robot still has the retired Mercury producer installed, remove it before the next step, otherwise two processes fight over the segment:
+
+  ```bash
+  sudo systemctl disable --now mercury-controller 2>/dev/null || true
+  sudo rm -f /etc/systemd/system/mercury-controller.service /usr/local/bin/mercury-controller /usr/local/bin/mercury_controller
+  sudo systemctl daemon-reload
+  ```
+
+  `tools/mercury_controller` still exists in this repository as the bench producer for `test_shm_lifecycle`; it is never installed on the robot.
 
 ### 1.1 Install the service (system-wide)
 
-Build the controller binary, then copy the service artifacts:
-
 ```bash
-# Build the controller binary
 cd /path/to/Kuavo
-cmake --build cmake-build-debug --target mercury_controller
-
-# Install the controller binary and wrapper
-sudo cp cmake-build-debug/tools/mercury_controller /usr/local/bin/
-sudo chmod +x /usr/local/bin/mercury_controller
-sudo cp services/mercury-controller /usr/local/bin/
-sudo chmod +x /usr/local/bin/mercury-controller
-
-# Install the systemd unit file
-sudo cp services/mercury-controller.service /etc/systemd/system/
+sudo cp services/dracobip-service.service /etc/systemd/system/
+sudo cp services/can-interfaces.service services/can-rt-tune.service /etc/systemd/system/
+sudo install -m 0755 services/can-interfaces services/can-rt-tune /usr/local/bin/
+sudo mkdir -p /etc/systemd/system.conf.d
+sudo cp services/system.conf.d/50-kuavo-cpuaffinity.conf /etc/systemd/system.conf.d/
+sudo systemctl daemon-reexec
 sudo systemctl daemon-reload
-sudo systemctl enable mercury-controller
-sudo systemctl start mercury-controller
+sudo systemctl enable --now can-interfaces can-rt-tune dracobip-service
 ```
 
-### 1.2 User service (no sudo)
+The unit applies the dedicated-core settings of the CAN-over-SPI plan, section 6: `CPUAffinity=1`, `LimitMEMLOCK=infinity` and `AmbientCapabilities=CAP_SYS_NICE CAP_IPC_LOCK`, so the controller can pin its control thread to CPU 1, take `SCHED_FIFO` 84 and `mlockall`. It removes a stale `/dev/shm/mercury_robot_ipc` before start and after stop, and starts after `can-rt-tune.service`. `NoNewPrivileges=` is deliberately not set: it would strip the capabilities.
 
-If you do not have passwordless sudo, you can run the controller under your user session:
+### 1.2 Point the unit at another binary
+
+The binary path is the `DRACOBIP_SERVICE` variable of the unit (default `/usr/local/bin/dracobip_service`). Override it with a drop-in rather than editing the unit:
 
 ```bash
-mkdir -p ~/.config/systemd/user
-cp services/mercury-controller.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable mercury-controller
-systemctl --user start mercury-controller
+sudo systemctl edit dracobip-service
 ```
-
-You must set `MERCURY_CONTROLLER` to the built binary path inside the user unit file, e.g.:
 
 ```ini
-Environment="MERCURY_CONTROLLER=/home/<user>/work/Kuavo/cmake-build-debug/tools/mercury_controller"
+[Service]
+Environment="DRACOBIP_SERVICE=/home/<user>/work/IJRR_WBLC_DracoBip/build/dracobip_service"
 ```
 
-### 1.3 Environment variables
+The controller reads its own configuration from a path compiled into it, so the unit needs no working directory or arguments.
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `MERCURY_CONTROLLER` | `/usr/local/bin/mercury_controller` | Path to the controller binary |
-| `MERCURY_CONTROLLER_FREQ` | `200` | Control loop frequency (Hz) |
-| `MERCURY_CONTROLLER_DUR` | `100000` | Maximum run duration (seconds) |
-| `MERCURY_CONTROLLER_JOINTS` | `12` | Number of active joints |
+### 1.3 User service (no sudo)
 
-Override them with a systemd drop-in file:
-
-```bash
-sudo systemctl edit --full mercury-controller
-# or, for user service:
-systemctl --user edit --full mercury-controller
-```
-
-### 1.4 Manage the service
-
-```bash
-# Check status
-sudo systemctl status mercury-controller
-# journal logs
-sudo journalctl -u mercury-controller -f
-
-# Stop / restart
-sudo systemctl stop mercury-controller
-sudo systemctl restart mercury-controller
-```
-
-For the user service, drop `sudo` and add `--user`:
-
-```bash
-systemctl --user status mercury-controller
-systemctl --user restart mercury-controller
-```
-
-### 1.5 Debug build quick install
-
-To run the controller directly from the CMake build directory without installing the binary system-wide, create a user service that points at the debug build:
+Without passwordless sudo you can run the unit under your user session. A user manager cannot grant ambient capabilities: left in, the unit fails with `status=218/CAPABILITIES`, so the override must clear them. `CPUAffinity=` and `LimitMEMLOCK=` are applied; the controller logs that `SCHED_FIFO` was refused (see DracoBip `tech_debt.md` 4f.5) but otherwise runs:
 
 ```bash
 mkdir -p ~/.config/systemd/user
-cat > ~/.config/systemd/user/mercury-controller.service << 'EOF'
-[Unit]
-Description=Mercury controller SHM producer (debug build)
-After=network.target
-
-[Service]
-Type=simple
-ExecStart=/home/gabriel_wang/work/Kuavo/cmake-build-debug/tools/mercury_controller -freq 200 -dur 100000 -joints 12
-Restart=on-failure
-RestartSec=2
-StandardOutput=journal
-StandardError=journal
-
-[Install]
-WantedBy=default.target
-EOF
-
+cp services/dracobip-service.service ~/.config/systemd/user/
 systemctl --user daemon-reload
-systemctl --user enable mercury-controller
-systemctl --user start mercury-controller
+systemctl --user edit dracobip-service
 ```
 
-This is the fastest way to start the controller for development and testing.
+```ini
+[Service]
+Environment="DRACOBIP_SERVICE=/home/<user>/work/IJRR_WBLC_DracoBip/build/dracobip_service"
+AmbientCapabilities=
+```
+
+```bash
+systemctl --user enable --now dracobip-service
+```
+
+### 1.4 Manage and inspect the service
+
+```bash
+sudo systemctl status dracobip-service       # main process must be dracobip_service
+sudo journalctl -u dracobip-service -f
+sudo systemctl restart dracobip-service
+/usr/local/bin/shm_inspect                   # lifecycle, heartbeat age, layout version 7
+```
+
+For the user service drop `sudo` and add `--user`.
 
 ## 2. Robot–Controller Connection
 
@@ -125,7 +104,7 @@ The controller creates a POSIX shared memory object named:
 
 It publishes:
 - `magic` = `0x4D455243` ("MERC")
-- `version` = `3`
+- `version` = `7` (`SHM_VERSION` in `include/mercury_shm.h`)
 - `lifecycle_state` = `RUNNING`
 - `controller_heartbeat_ns` updated every control cycle
 
@@ -137,7 +116,7 @@ In `Robot::robotInit()` the Robot calls `tryAttachSharedMemory()` in a loop:
 - Times out after `30 s`
 - Exits if no valid SHM appears within the timeout
 
-This means the Robot tolerates the controller service taking up to 30 seconds to become ready. Once attached, `Robot::attachSharedMemory()` starts the IMU, Composer, Logger, and leg threads.
+This means the Robot tolerates the controller service taking up to 30 seconds to become ready. Once attached, `Robot::attachSharedMemory()` starts the IMU, logger and leg threads.
 
 ### 2.3 Runtime validation and reconnection
 
@@ -150,7 +129,7 @@ This means the Robot tolerates the controller service taking up to 30 seconds to
 If any check fails, `Robot::detachSharedMemory()`:
 - Disables both legs
 - Pauses and clears leg SHM pointers
-- Stops IMU, Composer, Logger
+- Stops the IMU and logger threads
 - Unmaps the SHM
 
 Then `robotPeriodic()` retries `shm_open` every `10 cycles` (`100 ms`) until the controller service is back.
@@ -196,7 +175,7 @@ sudo ldconfig
 After `ldconfig`, verify the libraries resolve without `LD_LIBRARY_PATH`:
 
 ```bash
-ldd cmake-build-debug/Kuavo | grep -E 'Mercury_Controller|dynacore'
+ldd cmake-build-debug/Kuavo | grep 'not found'    # expect no output
 ```
 
 ### 3.2 Sudo mode
@@ -230,7 +209,7 @@ sudo bash -c 'echo 950000 > /sys/fs/cgroup/cpu,cpuacct/user.slice/cpu.rt_runtime
 To make this persistent across reboots, create a systemd one-shot unit:
 
 ```bash
-sudo tee /etc/systemd/system/mercury-rt-bandwidth.service << 'EOF'
+sudo tee /etc/systemd/system/kuavo-rt-bandwidth.service << 'EOF'
 [Unit]
 Description=Allow real-time scheduling for user sessions
 After=local-fs.target
@@ -249,7 +228,7 @@ Then enable it:
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable --now mercury-rt-bandwidth
+sudo systemctl enable --now kuavo-rt-bandwidth
 ```
 
 Confirm the value:
@@ -266,7 +245,7 @@ Section 6 of `doc/refactor/CAN-over-SPI/plan.md` assigns the four Pi cores:
 | CPU | Threads |
 |---|---|
 | 0 | main robot loop (FIFO 75), MQTT client and logger (nice +10), DriverStation, network and storage IRQs |
-| 1 | `mercury_controller` 5 ms control thread (FIFO 84) and nothing else |
+| 1 | `dracobip_service` control thread (FIFO 84) and nothing else |
 | 2 | left and right leg (FIFO 90), Composer (FIFO 85) |
 | 3 | CAN/SPI IRQ threads (FIFO 89), `can-rx-0/1` (FIFO 88), `ksoftirqd/3` (FIFO 87), IMU reader (FIFO 80) |
 
@@ -298,9 +277,8 @@ getcap cmake-build-debug/Kuavo
 cd /home/gabriel/work/Kuavo
 
 # 1. controller service: pinned to CPU 1, FIFO 84, memlock unlimited
-sudo install -m 755 cmake-build-debug/tools/mercury_controller /usr/local/bin/
-sudo install -m 755 services/mercury-controller /usr/local/bin/
-sudo install -m 644 services/mercury-controller.service /etc/systemd/system/
+#    (dracobip_service itself comes from `sudo cmake --install build` in ../IJRR_WBLC_DracoBip, section 1.0)
+sudo install -m 644 services/dracobip-service.service /etc/systemd/system/
 
 # 2. everything else off CPU 1 (services and ssh sessions)
 sudo install -D -m 644 services/system.conf.d/50-kuavo-cpuaffinity.conf /etc/systemd/system.conf.d/50-kuavo-cpuaffinity.conf
@@ -311,19 +289,19 @@ sudo install -m 755 services/can-rt-tune /usr/local/bin/
 sudo install -m 644 services/can-rt-tune.service /etc/systemd/system/
 
 sudo systemctl daemon-reexec && sudo systemctl daemon-reload
-sudo systemctl enable --now can-rt-tune mercury-controller
+sudo systemctl enable --now can-rt-tune dracobip-service
 sudo usermod -aG systemd-journal gabriel     # lets the user read the controller's journal
 ```
 
 Once the user.slice drop-in is active, nothing started from an ssh session can
 be placed on CPU 1 (`taskset -c 1 true` fails with "Invalid argument"). The
 controller therefore reaches its core only as the service; a hand-started
-`mercury_controller -cpu 1` logs `affinity cpu=1 refused` and runs on CPUs 0,
-2 and 3. After rebuilding the controller, reinstall it with step 1 and
-`sudo systemctl restart mercury-controller`. The service runs as root and creates
-`/dev/shm/mercury_robot_ipc` world-writable, so `Kuavo` can attach as the robot
-user; a segment showing `-rw-r--r-- root` comes from a controller built before
-that fix and makes `Kuavo` log `SHM ... Permission denied`.
+`dracobip_service` has its CPU 1 request refused and runs on CPUs 0, 2 and 3.
+After rebuilding the controller, `sudo cmake --install build` in the DracoBip
+tree and `sudo systemctl restart dracobip-service`. The service runs as root and
+creates `/dev/shm/mercury_robot_ipc` world-writable, so `Kuavo` can attach as the
+robot user; a segment showing `-rw-r--r-- root` comes from a controller built
+before that fix and makes `Kuavo` log `SHM ... Permission denied`.
 
 **Keeping the kernel off CPU 1.** `/boot/firmware/cmdline.txt` is a single
 line; the firmware ignores everything after the first newline. Append to that
@@ -341,15 +319,15 @@ Check the result:
 
 ```bash
 cat /sys/devices/system/cpu/isolated          # 1
-ps -eLo tid,comm,psr,rtprio,policy | grep -E 'left|right|can-rx|composer|imu-reader|main|mercury|irq/|spi|ksoftirqd/3'
-ps -eLo tid,ppid,comm,psr | awk '$4==1 && $2!=2'   # only mercury_controller (kernel per-CPU threads have ppid 2)
-journalctl -u mercury-controller -n 3              # "[sched] control thread: fifo/84 cpu=1" and wake_p99/wake_max
+ps -eLo tid,comm,psr,rtprio,policy | grep -E 'left|right|can-rx|composer|imu-reader|main|dracobip|irq/|spi|ksoftirqd/3'
+ps -eLo tid,ppid,comm,psr | awk '$4==1 && $2!=2'   # only dracobip_service (kernel per-CPU threads have ppid 2)
+journalctl -u dracobip-service -n 3                # the controller's scheduling line and its status line (overrun counter)
 grep -E 'mcp251|spi|genet' /proc/interrupts        # counts grow on CPU 3 and CPU 0 only
 ```
 
-The controller prints its wake-up latency (p99 bucket and max) every two
-seconds, and a histogram at exit when run with a duration. The plan's targets
-on the dedicated core are p99 under 50 µs and max under 200 µs.
+The plan's targets on the dedicated core are p99 wake-up latency under 50 µs
+and max under 200 µs; DracoBip's `tech_debt.md` 4f.5 records how its service
+reports pacing overruns.
 
 ## 4. Damiao Simulator Services
 

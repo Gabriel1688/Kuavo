@@ -3,7 +3,7 @@ Description=Bring up the Kuavo CAN interfaces (classic CAN, 1 Mbit/s)
 Documentation=https://github.com/cognition-x/Kuavo/blob/main/services/can-interfaces
 After=sys-subsystem-net-devices-can0.device
 Wants=sys-subsystem-net-devices-can0.device
-Before=Kuavo.service mercury-controller.service
+Before=Kuavo.service dracobip-service.service
 
 [Service]
 Type=oneshot

@@ -28,6 +28,11 @@ message(CHECK_PASS "fetched")
 set(JSON_BuildTests OFF CACHE INTERNAL "")
 FetchContent_Declare(json URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
 FetchContent_MakeAvailable(json)
+set(YAML_CPP_BUILD_TOOLS OFF CACHE INTERNAL "")
+set(YAML_CPP_BUILD_CONTRIB OFF CACHE INTERNAL "")
+set(YAML_CPP_BUILD_TESTS OFF CACHE INTERNAL "")
+FetchContent_Declare(yaml-cpp URL https://github.com/jbeder/yaml-cpp/archive/refs/tags/0.8.0.tar.gz)
+FetchContent_MakeAvailable(yaml-cpp)
 
 add_library(framework
         common/TimerManager.cpp
@@ -68,7 +73,6 @@ target_include_directories(framework
         PRIVATE
         ${CMAKE_SOURCE_DIR}/include
         ${CMAKE_SOURCE_DIR}/lib
-        /usr/local/include/DynaCoRE
         PUBLIC)
 
 target_link_libraries(
@@ -77,7 +81,7 @@ target_link_libraries(
         websockets
         spdlog
         Eigen3::Eigen
-        dynacore_yaml-cpp
+        yaml-cpp::yaml-cpp
         nlohmann_json::nlohmann_json
 )
 

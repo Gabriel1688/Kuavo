@@ -1,12 +1,11 @@
 #include "Config.h"
 
-#include <dynacore_yaml-cpp/yaml.h>
+#include <yaml-cpp/yaml.h>
 
 #include <stdexcept>
 
 #include "spdlog/spdlog.h"
 
-namespace YAML = dynacore_YAML;
 
 // ---------- static state -----------------------------------------------------
 std::string Config::s_yamlPath;

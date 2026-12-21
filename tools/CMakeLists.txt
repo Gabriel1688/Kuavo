@@ -43,6 +43,9 @@ target_link_libraries(
         pthread
         rt
 )
+# Bench-only shared-memory producer for consumer tests (test_shm_lifecycle). It
+# must not be installed on the robot: there, dracobip_service is the only
+# producer on the segment (services/dracobip-service.service).
 add_executable(
         mercury_controller
         mercury_controller.cpp

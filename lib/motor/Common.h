@@ -1,9 +1,19 @@
 #pragma once
 
-#include "../../include/types.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
+
+/// Callback registration for one CAN device: the sender the subscriber wants
+/// frames from, and the handler and context the payload is delivered to.
+/// (Moved here from the srLib types.h when the simulator was removed.)
+template <typename T>
+struct client_observer_t {
+    std::string wantedIP = "";
+    void (*packetHandler)(void* ctx, const T* payload, size_t size) = nullptr;
+    void* packetCtx = nullptr;
+};
 
 #define CAN_MAX_DLC 8
 #define CAN_MAX_DLEN 8

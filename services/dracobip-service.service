@@ -1,0 +1,39 @@
+[Unit]
+Description=DracoBip whole-body controller, shared-memory producer for the Kuavo robot
+Documentation=file:///home/gabriel/work/Kuavo/doc/installation.md
+After=network.target can-rt-tune.service
+
+[Service]
+Type=simple
+# The controller binary is installed by `make install` of the IJRR_WBLC_DracoBip
+# repository. Relocate it with a drop-in that overrides this line; the
+# controller reads its own configuration from a compiled-in path, so no
+# working directory or arguments are needed.
+Environment="DRACOBIP_SERVICE=/usr/local/bin/dracobip_service"
+# systemd does not accept a variable as the program itself, only as an
+# argument, so the shell resolves it and exec() replaces itself with the
+# controller: the service's main process is the controller binary.
+ExecStart=/bin/sh -c 'exec "$DRACOBIP_SERVICE"'
+# Never let a consumer attach to a segment left by a previous run: remove a
+# stale segment before the controller creates its own, and after it stops.
+ExecStartPre=/bin/sh -c '/usr/bin/test -e /dev/shm/mercury_robot_ipc && /bin/rm -f /dev/shm/mercury_robot_ipc || true'
+ExecStopPost=/bin/sh -c '/usr/bin/test -e /dev/shm/mercury_robot_ipc && /bin/rm -f /dev/shm/mercury_robot_ipc || true'
+Restart=on-failure
+RestartSec=2
+
+# CAN-over-SPI plan, section 6: CPU 1 belongs to this process alone. The
+# system-wide default (services/system.conf.d) keeps every other service on
+# CPUs 0, 2 and 3, and isolcpus=1 on the kernel command line keeps the kernel
+# off it. The controller pins its control thread to CPU 1 and takes
+# SCHED_FIFO 84 itself; the capabilities below let it do so, and mlockall
+# needs an unlimited memlock limit. NoNewPrivileges= is deliberately not set:
+# it would strip the ambient capabilities.
+CPUAffinity=1
+LimitMEMLOCK=infinity
+AmbientCapabilities=CAP_SYS_NICE CAP_IPC_LOCK
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

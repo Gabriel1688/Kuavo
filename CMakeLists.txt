@@ -34,22 +34,14 @@ add_executable(
         src/subsystems/Legged.h
         src/subsystems/Legged.cpp
         src/controllers/Controller.cpp
-
-        src/Test1.hpp
-        src/Test1.cpp
-        #        src/Mercury_Dyn_environment.cpp
-        #        src/Mercury_Dyn_environment.h
 )
 
 target_include_directories(
         Kuavo
-        PUBLIC
-        /usr/local/include/DynaCoRE
         PRIVATE
         include
         src
         lib
-        src
 )
 if(NOT ENABLE_ASAN)
     target_link_options(Kuavo PRIVATE -pg)
@@ -58,12 +50,8 @@ target_link_libraries(
         Kuavo
         PUBLIC
         framework
-        Mercury_Controller
-        dynacore_utils
         rt
 )
-#add_subdirectory(src/LieGroup)
-add_subdirectory(srSimulator)
 add_subdirectory(tools)
 add_subdirectory(lib)
 

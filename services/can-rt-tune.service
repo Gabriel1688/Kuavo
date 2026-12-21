@@ -3,7 +3,7 @@ Description=Route CAN/SPI interrupts to the CAN core and prioritise their thread
 Documentation=file:///home/gabriel/work/Kuavo/doc/refactor/CAN-over-SPI/plan.md
 After=can-interfaces.service
 Wants=can-interfaces.service
-Before=Kuavo.service mercury-controller.service
+Before=Kuavo.service dracobip-service.service
 
 [Service]
 Type=oneshot
