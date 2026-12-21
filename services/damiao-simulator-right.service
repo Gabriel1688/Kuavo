@@ -1,17 +1,23 @@
 [Unit]
-Description=Damiao multi-motor simulator (right leg)
+Description=Damiao multi-motor simulator (right leg, motors 6-10 on can1)
 Documentation=https://github.com/cognition-x/Kuavo/blob/main/services/damiao-simulator
-After=network.target
+# Needs the bus it sits on; on a hardware-free box that is a vcan from
+# vcan-interfaces.service (never enabled on the robot, where this unit has no
+# role either).
+After=vcan-interfaces.service
+Wants=vcan-interfaces.service
 
 [Service]
 Type=simple
-# The simulator binary and runtime arguments can be overridden via
-# Environment= lines below or by dropping a file into
-# /etc/systemd/system/damiao-simulator-right.service.d/.
+# Runtime arguments can be overridden via Environment= lines below or by a
+# drop-in in /etc/systemd/system/damiao-simulator-right.service.d/.
+# UDP mode (E810 bridge bench, until plan phase 6 removes it): a drop-in with
+#   [Service]
+#   Environment="DAMIAO_SIMULATOR_CAN="
+# restores the wrapper's UDP defaults.
 Environment="DAMIAO_SIMULATOR=/usr/local/bin/DamiaoSimulator"
 Environment="DAMIAO_SIMULATOR_IDS=6,7,8,9,10"
-Environment="DAMIAO_SIMULATOR_LOCAL=8888"
-Environment="DAMIAO_SIMULATOR_REMOTE=8889"
+Environment="DAMIAO_SIMULATOR_CAN=can1"
 ExecStart=/usr/local/bin/damiao-simulator
 Restart=on-failure
 RestartSec=2

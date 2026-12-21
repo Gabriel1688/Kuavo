@@ -239,11 +239,14 @@ proves the two-sockets-one-bus filtering. The hardware switch is phase 5.
   changes. In phase 6 the UDP mode is deleted and `-can` becomes mandatory.
 - `ImuSimulator`: same `-can <ifname>` flag, same fate for its UDP mode.
   Its frame layout changes to 3 frames at 250 Hz to match the device.
-- New `tools/test_socketcan_transport.cpp`: opens two sockets on `vcan0`,
+- New `tools/test_socketcan_transport.cpp`: opens two sockets on a vcan (`can0` by default),
   checks send/recv round trip, filter behaviour, timestamp monotonicity,
   ENOBUFS handling with a 1-frame `txqueuelen`.
 - `services/`: `damiao-simulator-left/right.service` and
-  `imu-simulator.service` gain a `vcan` variant; the UDP variants go in phase 6.
+  `imu-simulator.service` run on SocketCAN by default (`can0`/`can1`, vcan
+  devices of those names from `vcan-interfaces.service` on a hardware-free
+  box); UDP mode is a one-line drop-in until phase 6 deletes it. Done
+  2026-12-21 (change `vcan-hardware-free-simulators`).
 
 ### 4.6 Build
 
@@ -542,17 +545,49 @@ each tx = rx, no drops despite the junk traffic; no staleness; IMU unaffected.
 
 ### 7.1 Hardware-free (any Linux box, or the Pi before the HAT arrives)
 
+The virtual buses carry the hardware names, so the committed `config.yaml`
+(`transport: socketcan`, buses `can0`/`can1`, IMU on `can0`) and every
+diagnostic command are identical to the robot. Everything below the kernel
+driver is absent: no SPI, no bitrate, no arbitration, zero wire time.
+
 ```bash
+# once per boot, or install services/vcan-interfaces.service (installation.md 7)
 sudo modprobe vcan
-for i in 0 1; do sudo ip link add vcan$i type vcan && sudo ip link set up vcan$i; done
+for i in 0 1; do sudo ip link add can$i type vcan && sudo ip link set up can$i; done
 ```
 
-1. `test_socketcan_transport` passes on `vcan0`.
-2. `DamiaoSimulator -ids 1..6 -can vcan0` and `-ids 7..12 -can vcan1`,
-   `config.yaml` with `transport: socketcan`, run `Kuavo`: all 12 motors
-   responsive, `Composer` staleness counters zero, same behaviour as the UDP
-   path today. `candump -t d vcan0` shows 12 frames every 5 ms.
-3. Existing ASAN build and `test_shm_lifecycle` still pass.
+1. `test_socketcan_transport` passes with no argument (defaults to `can0`).
+2. Device simulators placed as the hardware will be, either through the units
+   (`damiao-simulator-left`, `damiao-simulator-right`, `imu-simulator`, all
+   SocketCAN by default) or by hand with the same arguments:
+   `DamiaoSimulator -ids 1,2,3,4,5 -can can0`,
+   `DamiaoSimulator -ids 6,7,8,9,10 -can can1`,
+   `ImuSimulator -freq 250 -base_id 0x515 -can can0`.
+3. `dracobip_service` (the shared-memory producer), then `Kuavo` with the
+   committed config; enable both legs with `tools/simDS.sh` (publishes the
+   enabled-teleop DriverStation packet, `teleopInit` enables both legs).
+   All 10 motors answer every cycle, the IMU reader reports fresh data, the
+   per-second `[can]` counters and `ip -s link show can0 can1` show zero
+   dropped frames. `candump -t d can0` shows 5 command and 5 feedback frames
+   every 5 ms interleaved with the IMU triple every 4 ms; `can1` shows the
+   right leg's 10 frames per cycle.
+4. `canbusload can0@1000000 can1@1000000`: about 35 to 43 % on `can0`, about
+   27 % on `can1` (measured 37 % and 27 % on vcan, 2026-12-21). On a vcan the figure is computed from frame counts, not
+   measured; it is the load the HAT bench should reproduce.
+5. Shared-bus filtering: `candump can0,515:7FF` shows the IMU frames while the
+   left leg's log shows none, and the Damiao simulator's own filter keeps the
+   IMU frames out of its socket.
+6. Existing ASAN build and `test_shm_lifecycle` still pass.
+
+Pass bar on a machine without real-time privilege (development VM): zero
+dropped frames is mandatory; stale-feedback events are recorded with their
+count and must each be explained by Robot scheduling jitter (the `candump`
+capture shows the reply arrived). On the Pi the zero-stale bar applies.
+
+Optional timing approximation: `sudo tc qdisc add dev can0 root netem delay
+120us` adds roughly one classic frame time at 1 Mbit/s to every frame. It
+models neither arbitration nor queueing, so use it only to shake out code that
+assumes an instant reply; remove it with `tc qdisc del dev can0 root`.
 
 ### 7.2 Bench with the HAT, no motors
 
@@ -597,9 +632,31 @@ hardware. Grouped by where it runs:
 
 On any Linux box, or the Pi, with `vcan`:
 
-- 7.1 in full: transport unit test, both simulators on `vcan0` / `vcan1`,
-  `Kuavo` on `transport: socketcan`, ASAN build, `test_shm_lifecycle`.
-- Shared-bus filtering: `ImuSimulator -can vcan0` next to the left-leg
+- 7.1 in full: transport unit test, the three simulators on `can0` / `can1`
+  (vcan), `dracobip_service` and `Kuavo` on the committed `transport:
+  socketcan` config, ASAN build, `test_shm_lifecycle`.
+  Done 2026-12-21 on the development VM (RHEL 10, no RT privilege, vcan
+  `can0`/`can1`, change `vcan-hardware-free-simulators`), as plain processes
+  with the wrappers' arguments; both legs enabled headlessly with
+  `tools/simDS.sh` (one `MQTT_RX`, "Enabling Subsystem Left/Right" 1 ms later).
+  62 s window after enable: `[can]` bus0 tx=62755 rx=64737, bus1 tx=62775
+  rx=64759, `txfail=rxdrop=errframes=0` on both; `[imu]` frames=41250
+  cycles=13750 `out_of_range=0 rxdrop=0`; zero stale, disable or emergency
+  lines of any kind in the Robot log, so the D8 attribution step had nothing
+  to attribute. `ip -s link` errors 0, dropped 0 on both devices before and
+  after. `candump -t d` over 3 s: `can0` ids 001-005 at 600 each, 011-015 at
+  618 each, 515-517 at 710 each, 7FF 90; `can1` ids 006-00A at 597 each,
+  016-01A at 614 each, 7FF 90; no motor id of the other leg on either bus.
+  `canbusload`: `can0` 37 % (2758 frames/s), `can1` 27 % (2050 frames/s).
+  `candump can0,515:7FF` shows the IMU frames while the Robot's left-leg
+  socket admits 6 ids and its log shows none. `shm_inspect`: version 7,
+  RUNNING, all 10 slots `en=1`. Orderly stop: Robot exits on SIGINT, the
+  controller exits on SIGINT and unlinks the segment, simulators exit on
+  SIGTERM; `/dev/shm` empty, no process left. Controller: 297 overruns, worst
+  23 ms, the known 4f.5 consequence of no RT privilege on this VM. The IMU
+  simulator paced at about 237 Hz instead of 250 on this VM (its own
+  summary said 234.5 Hz); the reader counted every frame it sent.
+- Shared-bus filtering: `ImuSimulator -can can0` next to the left-leg
   `DamiaoSimulator` on the same interface. The IMU socket must never see a
   motor frame and the leg socket must never see an IMU frame.
 - Mixed-transport config: bus 0 on `vcan0`, bus 1 still on UDP to a
@@ -607,11 +664,11 @@ On any Linux box, or the Pi, with `vcan`:
   Done 2026-12-13 (`~/run_mixed_transport_test.sh`): bus 0 on `vcan0` and bus 1 on
   UDP each 31.6 k frames tx = rx in 25 s, IMU on UDP at 250 Hz, no staleness,
   clean exit.
-- Fault paths: inject error frames on `vcan0` with `cansend` and the error
-  flag set to drive `CAN_BUS_OFF` and the counters; bring `vcan0` down
+- Fault paths: inject error frames on `can0` (vcan) with `cansend` and the error
+  flag set to drive `CAN_BUS_OFF` and the counters; bring `can0` down
   mid-run for refuse-to-start and bus-down handling; drive the `ENOBUFS`
   path with a stub transport that returns failure, since `vcan` never queues.
-- Load: `cangen vcan0 -g 0.4` and the same on `vcan1` give about 2,400
+- Load: `cangen can0 -g 0.4` and the same on `can1` (vcan) give about 2,400
   frames per second each and exercise `can-rx` dispatch CPU and the latency
   instrumentation on the Pi's real cores, minus only the SPI cost.
 - The 200 Hz constant change (challenge 14) gets its first run here, on the

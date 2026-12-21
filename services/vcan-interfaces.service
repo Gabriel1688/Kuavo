@@ -1,12 +1,22 @@
 [Unit]
-Description=Virtual CAN interfaces for hardware-free Kuavo runs (vcan0, vcan1)
+Description=Virtual CAN buses for hardware-free Kuavo runs (vcan devices named can0, can1)
 Documentation=file:///home/gabriel/work/Kuavo/doc/refactor/CAN-over-SPI/plan.md
+# The vcan devices carry the hardware interface names so the committed
+# config/config.yaml, the CAN filters and every candump/canbusload command are
+# identical to the robot.  Two guards keep them off a machine with the HAT:
+#  - the condition skips this unit once the mcp251xfd driver has bound a
+#    controller (the real can0/can1 exist, or are about to);
+#  - the conflict stops it ever running beside can-interfaces.service, which
+#    sets a bitrate on can0/can1 and would fail on a vcan.
+ConditionPathExistsGlob=!/sys/bus/spi/drivers/mcp251xfd/spi*
+Conflicts=can-interfaces.service
 Before=damiao-simulator-left.service damiao-simulator-right.service imu-simulator.service Kuavo.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-Environment="KUAVO_VCAN_IFACES=vcan0 vcan1"
+# Override with a drop-in to pick other names, e.g. for a HAT loopback bench.
+Environment="KUAVO_VCAN_IFACES=can0 can1"
 ExecStart=/sbin/modprobe vcan
 ExecStart=/bin/sh -c 'for i in $KUAVO_VCAN_IFACES; do ip link add $i type vcan 2>/dev/null || true; ip link set up $i; done'
 ExecStop=/bin/sh -c 'for i in $KUAVO_VCAN_IFACES; do ip link del $i 2>/dev/null || true; done'

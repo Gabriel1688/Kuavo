@@ -31,12 +31,14 @@ udp:
     right: 127.0.0.1          # hardware: 192.168.4.103
 
 # --- CAN transport ---
-# How the two motor buses reach the motors.  "udp" is the EByte E810 DTU bridge
-# configured in the udp: block above; "socketcan" (phase 2 of the CAN-over-SPI
-# plan) talks to the Waveshare 2-CH CAN FD HAT through the interfaces below.
+# How the two motor buses reach the motors.  "socketcan" talks to can0/can1,
+# which are the Waveshare 2-CH CAN FD HAT channels on the robot and vcan
+# devices of the same names on a hardware-free box (vcan-interfaces.service).
+# "udp" is the EByte E810 DTU bridge configured in the udp: block above, kept
+# until plan phase 6; set it here locally if you still use the bridge.
 # A bus may carry its own transport: key to override the global one during migration.
 can:
-  transport: udp
+  transport: socketcan
   rx_filter: true
   buses:
     - id: 0                   # left leg, HAT CAN_0 (SPI0)
@@ -48,10 +50,11 @@ can:
 # LPMS-IG1 sequential CAN output as captured from the device (test/LPMS_IG2.csv):
 # 3 frames per cycle at 250 Hz, angular velocity then linear acceleration:
 # 0x515 gyro X/Y, 0x516 gyro Z / acc X, 0x517 acc Y/Z (two float32 per frame).
-# transport udp = E810 bridge delivering to local_port; socketcan = the HAT
-# channel shared with the left leg (switches at cut-over).
+# transport socketcan = can0 shared with the left leg (HAT channel on the
+# robot, vcan on a hardware-free box); udp = E810 bridge delivering to
+# local_port, kept until plan phase 6.
 imu:
-  transport: udp              # udp or socketcan
+  transport: socketcan        # socketcan or udp
   interface: can0             # shared with the left leg (SPI0 has DMA)
   server_ip: 127.0.0.1
   local_port: 8890            # UDP: the bridge sends IMU frames here

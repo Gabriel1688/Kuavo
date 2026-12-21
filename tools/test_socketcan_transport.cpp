@@ -2,8 +2,8 @@
  * @file test_socketcan_transport.cpp
  * @brief Hardware-free check of SocketCanTransport on a virtual CAN interface.
  *
- *   sudo modprobe vcan && sudo ip link add vcan0 type vcan && sudo ip link set up vcan0
- *   ./test_socketcan_transport [vcan0]
+ *   sudo modprobe vcan && sudo ip link add can0 type vcan && sudo ip link set up can0
+ *   ./test_socketcan_transport [can0]    (vcan named like the HAT channel)
  *
  * Opens two transports on the same interface: "motor" with a CAN_RAW_FILTER
  * for the reply IDs of devices 1..6 plus 0x7FF (exactly what CanBus 0 uses),
@@ -68,7 +68,7 @@ static CanMsg mk(uint32_t id, uint8_t b0) {
 }
 
 int main(int argc, char **argv) {
-    const std::string ifname = argc > 1 ? argv[1] : "vcan0";
+    const std::string ifname = argc > 1 ? argv[1] : "can0";
     printf("SocketCanTransport test on %s\n", ifname.c_str());
 
     // Motor-side filter as CanBus 0 would configure it: replies of devices 1..6 and 0x7FF.

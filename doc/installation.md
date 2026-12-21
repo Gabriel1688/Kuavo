@@ -355,10 +355,16 @@ sudo systemctl enable --now damiao-simulator-right
 
 The wrapper reads the environment variables from each unit file and passes them to `DamiaoSimulator`:
 
-| Service | Motor IDs | Local port | Remote port | Simulated leg |
-|---|---|---|---|---|
-| `damiao-simulator-left` | `1,2,3,4,5,6` | `8886` | `8887` | Left |
-| `damiao-simulator-right` | `7,8,9,10,11,12` | `8888` | `8889` | Right |
+| Service | Motor IDs | Bus | Simulated leg |
+|---|---|---|---|
+| `damiao-simulator-left` | `1,2,3,4,5` | `can0` (SocketCAN) | Left |
+| `damiao-simulator-right` | `6,7,8,9,10` | `can1` (SocketCAN) | Right |
+
+Both units run on SocketCAN and order themselves after
+`vcan-interfaces.service` (section 7). The E810 UDP mode is still in the
+wrapper for the bridge bench, until phase 6 of the CAN-over-SPI plan removes
+it: a drop-in with `Environment="DAMIAO_SIMULATOR_CAN="` restores the UDP
+defaults (`-local 8886 -remote 8887` left, `8888`/`8889` right).
 
 ### 4.3 Manage the simulators
 
@@ -429,8 +435,9 @@ Environment="IMU_SIMULATOR=/home/<user>/work/Kuavo/cmake-build-debug/tools/ImuSi
 | `IMU_SIMULATOR` | `/usr/local/bin/ImuSimulator` | Path to the IMU simulator binary |
 | `IMU_SIMULATOR_FREQ` | `250` | Streaming frequency (Hz) |
 | `IMU_SIMULATOR_BASE` | `0x515` | CAN base ID (hex) |
-| `IMU_SIMULATOR_LOCAL` | `8891` | Local UDP port bound by the simulator |
-| `IMU_SIMULATOR_REMOTE` | `8890` | Remote UDP port (ImuReader listens here) |
+| `IMU_SIMULATOR_CAN` | `can0` (unit) / empty (wrapper) | SocketCAN interface; empty selects UDP mode |
+| `IMU_SIMULATOR_LOCAL` | `8891` | UDP mode only: local port bound by the simulator |
+| `IMU_SIMULATOR_REMOTE` | `8890` | UDP mode only: remote port (ImuReader listens here) |
 
 Override them with a systemd drop-in file:
 
@@ -570,20 +577,49 @@ sudo ufw allow 9001/tcp
 
 ## 7. Virtual CAN interfaces (hardware-free SocketCAN runs)
 
-`vcan0` and `vcan1` let the whole stack run on `transport: socketcan` without
-the HAT: the simulators take `-can vcan0` / `-can vcan1`, `Kuavo` uses the
-`can.buses[].interface` names, and `tools/test_socketcan_transport vcan0`
-checks the transport alone. The interfaces do not survive a reboot unless the
-unit below is installed.
+On a machine without the CAN HAT, `vcan-interfaces.service` creates two vcan
+devices named `can0` and `can1`. The names match the HAT channels on the
+robot, so the committed `config/config.yaml` (`transport: socketcan`), the CAN
+filters and every `candump`/`canbusload` command are the same on both. The
+unit skips itself where the `mcp251xfd` driver has bound a controller and
+conflicts with `can-interfaces.service`; exactly one of the two is enabled on a
+given box. Never enable it on the robot.
+
+### 7.1 Hardware-free run
 
 ```bash
 cd /home/gabriel/work/Kuavo
-sudo install -m 644 services/vcan-interfaces.service /etc/systemd/system/
+sudo apt install can-utils            # candump, canbusload (dnf on RHEL)
+sudo install -m 644 services/vcan-interfaces.service \
+    services/damiao-simulator-left.service services/damiao-simulator-right.service \
+    services/imu-simulator.service /etc/systemd/system/
+sudo install -m 755 services/damiao-simulator services/imu-simulator /usr/local/bin/
 sudo systemctl daemon-reload
-sudo systemctl enable --now vcan-interfaces
-ip -br link show type vcan        # vcan0 and vcan1 UNKNOWN (up)
+sudo systemctl disable --now can-interfaces 2>/dev/null   # must not run beside the vcan unit
+sudo systemctl enable --now vcan-interfaces damiao-simulator-left damiao-simulator-right imu-simulator
+ip -br link show type vcan            # can0 and can1 UNKNOWN (up)
+candump -t d can0 | head             # IMU frames 0x515-0x517 every 4 ms
 ```
 
-`sudo systemctl stop vcan-interfaces` deletes them again. The unit is ordered
-before the simulator services and `Kuavo.service`, so a simulator unit that is
-switched to `-can` finds its interface at boot.
+Then the robot side, exactly as on hardware (sections 1 and 2):
+`dracobip-service` first, then `Kuavo` from a directory whose parent holds
+`config/`. Enable both legs headlessly with `tools/simDS.sh`, which publishes
+the enabled-teleop DriverStation packet from `tools/ds_packets/` over the
+local MQTT broker (section 6); `teleopInit` enables both legs.
+
+Without root for the units, the same run works with plain processes:
+`modprobe vcan` and the two `ip link add ... type vcan` commands once, then
+`DamiaoSimulator -ids 1,2,3,4,5 -can can0`, `DamiaoSimulator -ids 6,7,8,9,10
+-can can1`, `ImuSimulator -freq 250 -base_id 0x515 -can can0`, which are the
+arguments the wrappers produce.
+
+### 7.2 Limits and the optional wire-time approximation
+
+A vcan delivers every frame instantly: no bitrate, no arbitration, no bus-off,
+no `rx_over_errors`. Timing numbers come from the HAT bench (plan 7.2 and
+7.4). To shake out code that assumes an instant reply,
+`sudo tc qdisc add dev can0 root netem delay 120us` adds about one classic
+frame time at 1 Mbit/s; it is not part of any unit. Remove it with
+`sudo tc qdisc del dev can0 root`.
+
+`sudo systemctl stop vcan-interfaces` deletes the devices again.
