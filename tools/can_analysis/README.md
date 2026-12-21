@@ -57,3 +57,27 @@ read and one write). Unit tests, 18 cases over the spec scenarios:
 ```bash
 .venv/bin/python -m unittest discover -s tools/can_analysis -p 'test_*.py'
 ```
+
+## Capturing with CANBed probes (instead of the Windows analyser)
+
+`canbed_log` reads one or two CANBed RP2040 probes (firmware in
+`tools/canbed_probe`) and writes the same CSV layout the converter reads,
+with microsecond time of day, plus a sidecar summary per bus.
+
+```bash
+.venv/bin/python -m can_mcap.canbed_log --port /dev/ttyACM0 --port /dev/ttyACM1 --out-dir captures/run1
+#   Ctrl-C stops; writes motor.csv, imu.csv, motor.summary.json, imu.summary.json
+#   --record-raw   also keep each probe's binary stream as <bus>.bin for replay
+#   --start ISO    wall time of the first frame (default: now)
+.venv/bin/python -m can_mcap.canbed_log --replay captures/run1/imu.bin --bus imu --out-dir out/
+.venv/bin/python -m can_mcap --motor captures/run1/motor.csv --imu captures/run1/imu.csv -o run1.mcap
+```
+
+Probes are matched to files by the bus label in their handshake, not by port
+order. Both files take their time from this host's clock, paired with each
+probe's microsecond counter at its first frame, so the converter merges them
+as one session. The CSV serial number is the probe's frame counter: a gap is a
+frame the probe lost, and the sidecar counts gaps, controller overflows
+(`rx_overflow`), USB queue drops (`host_drop`), CRC failures and the clock
+offset. The converter reads the microsecond timestamps at millisecond
+precision today (its reader truncates the fraction).
