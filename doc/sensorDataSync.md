@@ -1,4 +1,9 @@
 # Shared Memory Considerations for Multi-Source Sensor Data
+
+> **Superseded 2026-12-20 (layout v7).** The composer thread, the composed `SensorData` frame and the
+> MQTT batch logger described below were removed from the Kuavo process. The three per-source staging
+> blocks remain the contract; the controller reads them directly with the tear-safe
+> `SourceDoubleBuffer::read()` and logs on its own side. Kept as the design record of the staging pattern.
 When SensorData is populated by 3 independent writer threads (1 IMU thread + 2 motor UDP threads), several critical issues arise compared to the single-writer double-buffer design.
 
 Problem: Multiple Writers Break the Double-Buffer Pattern
@@ -28,7 +33,7 @@ Split the struct into per-source staging buffers (each with its own double buffe
 
 namespace mercury {
 
-static constexpr int num_act_joint = 12;
+static constexpr int NUM_ACT_JOINT = 12;
 static constexpr int MOTORS_PER_GROUP = 6;
 
 // ============================================================
@@ -42,7 +47,6 @@ static constexpr int MOTORS_PER_GROUP = 6;
 * CAN-over-UDP 13-byte frames [1]
   */
   struct alignas(64) ImuStageData {
-  double imu_inc[3];
   double imu_ang_vel[3];
   double imu_acc[3];
   uint64_t timestamp_ns;
@@ -51,7 +55,7 @@ static constexpr int MOTORS_PER_GROUP = 6;
 
 /**
 * Motor group data — written by one UDP thread
-* handling 6 Damiao motors.
+* handling the 5 Damiao motors of one leg.
 *
 * Feedback decoded per protocol [2]:
 *   D[0]=ID|ERR<<4, D[1:2]=POS(16-bit),
@@ -64,16 +68,8 @@ static constexpr int MOTORS_PER_GROUP = 6;
   struct alignas(64) MotorGroupStageData {
   double joint_jpos[MOTORS_PER_GROUP];
   double joint_jvel[MOTORS_PER_GROUP];
-  double motor_jpos[MOTORS_PER_GROUP];
-  double motor_jvel[MOTORS_PER_GROUP];
-  double bus_current[MOTORS_PER_GROUP];
-  double bus_voltage[MOTORS_PER_GROUP];
   double jtorque[MOTORS_PER_GROUP];
-  double motor_current[MOTORS_PER_GROUP];
-  double reflected_rotor_inertia[MOTORS_PER_GROUP];
   uint8_t motor_status[MOTORS_PER_GROUP];
-  int32_t mos_temperature[MOTORS_PER_GROUP];
-  int32_t rotor_temperature[MOTORS_PER_GROUP];
   uint64_t timestamp_ns;
   uint64_t sequence;
   };
@@ -145,26 +141,17 @@ alignas(64) std::atomic<uint64_t> heartbeat_ns{0};
 
 struct SensorData {
 // IMU data
-double imu_inc[3];
 double imu_ang_vel[3];
 double imu_acc[3];
 
     // Joint-level state [2]
-    double joint_jpos[num_act_joint];
-    double joint_jvel[num_act_joint];
+    double joint_jpos[NUM_ACT_JOINT];
+    double joint_jvel[NUM_ACT_JOINT];
 
-    // Motor-level state
-    double motor_jpos[num_act_joint];
-    double motor_jvel[num_act_joint];
 
-    // Electrical measurements
-    double bus_current[num_act_joint];
-    double bus_voltage[num_act_joint];
 
     // Torque [2]
-    double jtorque[num_act_joint];
-    double motor_current[num_act_joint];
-    double reflected_rotor_inertia[num_act_joint];
+    double jtorque[NUM_ACT_JOINT];
 
     // Contact sensors
     bool rfoot_contact;
@@ -210,7 +197,7 @@ uint32_t control_freq_hz;
 
     // ---- Safety ----
     alignas(64) std::atomic<bool> emergency_stop{false};
-    uint16_t motor_can_ids[num_act_joint];
+    uint16_t motor_can_ids[NUM_ACT_JOINT];
 };
 
 // ============================================================
@@ -239,13 +226,12 @@ SensorComposer(SharedMemoryLayout* layout) : layout_(layout) {}
 
         // ---- Read IMU (500Hz source) [1] ----
         ImuStageData imu = layout_->imu_stage.read();
-        std::memcpy(snapshot.imu_inc,     imu.imu_inc,     sizeof(imu.imu_inc));
         std::memcpy(snapshot.imu_ang_vel, imu.imu_ang_vel, sizeof(imu.imu_ang_vel));
         std::memcpy(snapshot.imu_acc,     imu.imu_acc,     sizeof(imu.imu_acc));
         snapshot.imu_timestamp_ns = imu.timestamp_ns;
         snapshot.imu_sequence     = imu.sequence;
 
-        // ---- Read Motor Group A: joints 0-5 ----
+        // ---- Read Motor Group A: joints 0-4 ----
         // Feedback decoded per Damiao protocol [2]:
         //   POS(16-bit mapped to [-PMAX,PMAX]),
         //   VEL(12-bit), T(12-bit)
@@ -253,30 +239,18 @@ SensorComposer(SharedMemoryLayout* layout) : layout_(layout) {}
         for (int j = 0; j < MOTORS_PER_GROUP; j++) {
             snapshot.joint_jpos[j]            = grpA.joint_jpos[j];
             snapshot.joint_jvel[j]            = grpA.joint_jvel[j];
-            snapshot.motor_jpos[j]            = grpA.motor_jpos[j];
-            snapshot.motor_jvel[j]            = grpA.motor_jvel[j];
-            snapshot.bus_current[j]           = grpA.bus_current[j];
-            snapshot.bus_voltage[j]           = grpA.bus_voltage[j];
             snapshot.jtorque[j]               = grpA.jtorque[j];
-            snapshot.motor_current[j]         = grpA.motor_current[j];
-            snapshot.reflected_rotor_inertia[j] = grpA.reflected_rotor_inertia[j];
         }
         snapshot.motor_group_a_timestamp_ns = grpA.timestamp_ns;
         snapshot.motor_group_a_sequence     = grpA.sequence;
 
-        // ---- Read Motor Group B: joints 6-11 ----
+        // ---- Read Motor Group B: joints 5-9 ----
         MotorGroupStageData grpB = layout_->motor_group_b_stage.read();
         for (int j = 0; j < MOTORS_PER_GROUP; j++) {
-            int idx = MOTORS_PER_GROUP + j;  // offset 6-11
+            int idx = MOTORS_PER_GROUP + j;  // offset 5-9
             snapshot.joint_jpos[idx]            = grpB.joint_jpos[j];
             snapshot.joint_jvel[idx]            = grpB.joint_jvel[j];
-            snapshot.motor_jpos[idx]            = grpB.motor_jpos[j];
-            snapshot.motor_jvel[idx]            = grpB.motor_jvel[j];
-            snapshot.bus_current[idx]           = grpB.bus_current[j];
-            snapshot.bus_voltage[idx]           = grpB.bus_voltage[j];
             snapshot.jtorque[idx]               = grpB.jtorque[j];
-            snapshot.motor_current[idx]         = grpB.motor_current[j];
-            snapshot.reflected_rotor_inertia[idx] = grpB.reflected_rotor_inertia[j];
         }
         snapshot.motor_group_b_timestamp_ns = grpB.timestamp_ns;
         snapshot.motor_group_b_sequence     = grpB.sequence;
@@ -336,7 +310,7 @@ SharedMemoryLayout* layout_;
 ## Thread Responsibilities
 | Thread | Source | Write Target | Update Rate | Data |
 |--------|-------|-------------|:-----------:|------|
-| **IMU Thread** | IMU CAN-over-UDP socket [1] | `imu_stage` only | 500Hz [1] | `imu_inc`, `imu_ang_vel`, `imu_acc` |
+| **IMU Thread** | IMU CAN-over-UDP socket [1] | `imu_stage` only | 500Hz [1] | `imu_ang_vel`, `imu_acc` |
 | **Motor Thread A** | Motor UDP socket (motors 0-5) | `motor_group_a_stage` only | 1kHz | Joints 0-5: position, velocity, torque, temperature [2] |
 | **Motor Thread B** | Motor UDP socket (motors 6-11) | `motor_group_b_stage` only | 1kHz | Joints 6-11: position, velocity, torque, temperature [2] |
 | **Composer** | Reads all 3 staging buffers | `composed_buffers` | 1kHz | Full `SensorData` snapshot |

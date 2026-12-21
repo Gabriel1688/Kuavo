@@ -457,7 +457,7 @@ v
 |  COMPOSER (Thread 5, SCHED_FIFO 85, 400Hz/2.5ms, 256KB stack)           |
 |  +---------------------------------------------------------------------+ |
 |  | Reads 3 per-source staging buffers + param cache:                    | |
-|  |   imu_stage (500Hz) → imu_inc, imu_ang_vel, imu_acc                | |
+|  |   imu_stage (250Hz) → imu_ang_vel, imu_acc                         | |
 |  |   motor_group_a_stage (400Hz) → joints 1-6 pos/vel/torque          | |
 |  |   motor_group_b_stage (400Hz) → joints 7-12 pos/vel/torque         | |
 |  |   MotorParamCache (10Hz) → bus_voltage, bus_current                | |

@@ -42,11 +42,6 @@ void Robot::robotInit() {
     // live on the CAN core (scheduling.irq_cpu) or they starve behind our RT threads.
     rt::checkIrqPlacement();
 
-    // Wire the shared MotorParamCache into both CanBus instances
-    // before any parameter queries are dispatched by robotPeriodic().
-    CanBus::getInstance(0).setParamCache(&m_paramCache);
-    CanBus::getInstance(1).setParamCache(&m_paramCache);
-
     // Attach to the producer's POSIX shared memory. The controller is managed
     // by the mercury-controller systemd service; poll until the SHM appears
     // instead of exiting immediately on startup.
@@ -141,12 +136,12 @@ void Robot::robotInit() {
 }
 Robot::~Robot() {
     // detachSharedMemory() stops all threads that touch SHM (IMU, legs),
-    // clears pointers, shuts down Logger & Composer, then munmaps.
+    // clears pointers, then munmaps.
     // This must happen before member destructors run, otherwise leg threads
     // would still be accessing unmapped memory.
     detachSharedMemory();
 
-    // Stop CAN bus RX threads before Robot members (Legged, MotorParamCache)
+    // Stop CAN bus RX threads before Robot members (Legged)
     // are destroyed.  CanBus instances are static singletons — their
     // static-destruction order relative to Robot is undefined, and their
     // receive threads reference subscribers owned by Legged.
@@ -209,15 +204,18 @@ void Robot::robotPeriodic() {
         }
     }
 
-    // D4 Tasks 4-5: Health monitoring + safety validation via composed SHM buffer
-    if (m_composer && m_shm) {
-        // D5: Check per-source staleness via Composer bitmask
-        uint8_t stale = m_composer->check_staleness();
+    // D4 Tasks 4-5: Health monitoring + safety validation from the source blocks'
+    // own heartbeats: each SourceDoubleBuffer carries its producer's timestamp.
+    if (m_shm) {
+        const uint64_t hb_now = mercury::get_monotonic_ns();
+        const bool imu_stale  = m_shm->imu_stage.age_ms(hb_now)           >= mercury::IMU_STALE_TIMEOUT_MS;
+        const bool grpA_stale = m_shm->motor_group_a_stage.age_ms(hb_now) >= mercury::MOTOR_GROUP_STALE_TIMEOUT_MS;
+        const bool grpB_stale = m_shm->motor_group_b_stage.age_ms(hb_now) >= mercury::MOTOR_GROUP_STALE_TIMEOUT_MS;
 
         // D5: IMU two-tier staleness
-        if (stale & mercury::Composer::STALE_IMU) {
+        if (imu_stale) {
             if (m_imu_stale_counter == 0) {
-                SPDLOG_WARN("IMU data stale (>{}ms)", mercury::Composer::IMU_STALE_TIMEOUT_MS);
+                SPDLOG_WARN("IMU data stale (>{}ms)", mercury::IMU_STALE_TIMEOUT_MS);
             }
             m_imu_stale_counter++;
             if (m_imu_stale_counter > 20) {  // 200ms at 100Hz
@@ -229,11 +227,11 @@ void Robot::robotPeriodic() {
         }
 
         // D5: Motor group staleness -> disable affected leg
-        if (stale & mercury::Composer::STALE_MOTOR_GROUP_A) {
+        if (grpA_stale) {
             SPDLOG_WARN("Motor Group A stale — disabling left leg");
             leftLeg.setEnable(false);
         }
-        if (stale & mercury::Composer::STALE_MOTOR_GROUP_B) {
+        if (grpB_stale) {
             SPDLOG_WARN("Motor Group B stale — disabling right leg");
             rightLeg.setEnable(false);
         }
@@ -289,9 +287,8 @@ void Robot::robotPeriodic() {
     }
     m_lastRobotStartNs = rp_start;
 
-    // Timing is now piggybacked through Composer batch via SensorData fields
-    // (leg_a/b_duration_us, leg_a/b_interval_us). No MQTT publish from
-    // real-time threads — avoids priority inversion on m_mqttMutex.
+    // Leg timing rides in MotorGroupStageData (controller_duration_us / interval_us);
+    // no MQTT publish from real-time threads.
     SPDLOG_DEBUG("[timing] robotPeriodic cycle={} duration_us={} jitter_us={}", m_cycle, robot_us, robot_jitter_us);
 
     m_cycle++;
@@ -416,18 +413,7 @@ void Robot::detachSharedMemory() {
     rightLeg.setShmPointers(nullptr, nullptr);
     imu_subsystem.setStagingBuffer(nullptr);
 
-    // 4. Shutdown Logger before Composer (Logger drains from the ring that
-    //    Composer writes to).
-    if (m_logger) {
-        m_logger->shutdown();
-        m_logger.reset();
-    }
-    if (m_composer) {
-        m_composer->shutdown();
-        m_composer.reset();
-    }
-
-    // 5. Now safe to unmap — no threads hold references to shm_to_unmap.
+    // 4. Now safe to unmap — no threads hold references to shm_to_unmap.
     munmap(shm_to_unmap, sizeof(mercury::SharedMemoryLayout));
     SPDLOG_INFO("SHM detached and unmapped");
     m_imu_stale_counter = 0;
@@ -448,27 +434,6 @@ void Robot::attachSharedMemory() {
     leftLeg.startThread();
     rightLeg.startThread();
 
-    m_composer = std::make_unique<mercury::Composer>(
-        m_shm->imu_stage,
-        m_shm->motor_group_a_stage,
-        m_shm->motor_group_b_stage,
-        m_paramCache,
-        *m_shm,
-        m_logRing);
-    m_composer->start();
-    SPDLOG_INFO("Composer thread started");
-
-    MqttClient* globalMqtt = g_mqttClient_ptr.load();
-    m_mqtt = globalMqtt;
-    if (globalMqtt) {
-        m_logger = std::make_unique<mercury::Logger>(m_logRing, *globalMqtt,
-                                                     static_cast<uint32_t>(Config::instance().mqtt().robotId),
-                                                     static_cast<size_t>(Config::instance().dataLogger().downsampleEvery));
-        m_logger->start();
-        SPDLOG_INFO("Logger thread started");
-    } else {
-        SPDLOG_ERROR("Global MqttClient not available — Logger not started");
-    }
 }
 
 void setupLogger();

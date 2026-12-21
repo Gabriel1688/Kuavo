@@ -45,7 +45,7 @@ and dispatching MIT CAN frames to the motors at 400Hz [1][2].
   - Receives feedback, decodes via `uint_to_float` [5][6]
   - Writes to `MotorGroupStageData` per-source staging double buffer
 - **Observed Business Rules:**
-  * Motor device IDs 1-6 route to UDP server 0 (left leg); IDs 7-12 to
+  * Motor device IDs 1-5 route to UDP server 0 (left leg); IDs 6-10 to
     server 1 (right leg), determined by `max_can_device` threshold [1]
   * Motor enable requires 0xFC; disable requires 0xFD. Zero-position
     calibration uses 0xFE. Error clear uses 0xFB [1][5]
@@ -66,7 +66,7 @@ and dispatching MIT CAN frames to the motors at 400Hz [1][2].
   inner control loop as a **command relay and motor driver** that bridges the
   Mercury Controller's output to individual joint MIT commands [1][2].
 - **Technical Components:**
-  - `Legged` (ControlledSubsystemBase, 6 motors per leg)
+  - `Legged` (ControlledSubsystemBase, 5 motors per leg)
   - Dedicated pthread per subsystem instance [1]
   - Per-source `SourceDoubleBuffer<MotorGroupStageData>` (lock-free)
 - **Entry Points:**
@@ -79,7 +79,7 @@ and dispatching MIT CAN frames to the motors at 400Hz [1][2].
   1. Read `Mercury_Command` from shared memory double buffer
   2. Check command freshness (heartbeat timestamp)
   3. Check `emergency_stop` flag
-  4. For each of 6 motors: extract per-joint command
+  4. For each of 5 motors: extract per-joint command
   5. Convert to MIT frame via `float_to_uint` [5][6]
   6. Send via CAN-over-UDP (13 bytes per motor) [4]
   7. Receive feedback, decode via `uint_to_float` [5][6]
@@ -116,6 +116,10 @@ and dispatching MIT CAN frames to the motors at 400Hz [1][2].
     question — less critical at 500:400 IMU-to-controller ratio
 
 ### Composer
+
+> **Removed 2026-12-20 (layout v7).** The composer thread, `composed_buffers` and the MQTT logger are gone;
+> the controller reads `imu_stage`, `motor_group_a_stage` and `motor_group_b_stage` directly and
+> `Robot::robotPeriodic()` derives staleness from each block's `heartbeat_ns`. The text below is historical.
 - **Status:** Core (NEW)
 - **Purpose:** Merges data from 3 independent per-source staging buffers
   into one consistent `SensorData` snapshot, preventing torn reads when
@@ -123,9 +127,8 @@ and dispatching MIT CAN frames to the motors at 400Hz [1][2].
 - **Rate:** **400Hz (2.5ms)**
 - **Data Sources:**
   1. `imu_stage` (500Hz IMU data) — ~20% stale reads expected
-  2. `motor_group_a_stage` (400Hz, motors 1-6)
-  3. `motor_group_b_stage` (400Hz, motors 7-12)
-  4. `MotorParamCache` (10Hz, bus voltage/current from parameter queries)
+  2. `motor_group_a_stage` (400Hz, motors 1-5)
+  3. `motor_group_b_stage` (400Hz, motors 6-10)
 - **Outputs:**
   1. `composed_buffers` shared memory double buffer → Mercury Controller
   2. SPSC ring buffer push (2 LogRecords per cycle) → MQTT Logger thread
@@ -180,8 +183,8 @@ and dispatching MIT CAN frames to the motors at 400Hz [1][2].
   - Lock-free double buffers (per-source staging)
   - SPSC ring buffer (process-local, for MQTT logging)
 - **Port Assignments:**
-  - Left leg: UDP 8887/8886 (motors 1-6) [1]
-  - Right leg: UDP 8889/8888 (motors 7-12) [1]
+  - Left leg: UDP 8887/8886 (motors 1-5) [1]
+  - Right leg: UDP 8889/8888 (motors 6-10) [1]
   - IMU: UDP 8887 (shared with left leg server) [1]
   - MQTT broker: 1883 (no TLS)
 
@@ -464,10 +467,9 @@ v
 |  COMPOSER (Thread 5, SCHED_FIFO 85, 400Hz/2.5ms, 256KB stack)           |
 |  +---------------------------------------------------------------------+ |
 |  | Reads 3 per-source staging buffers + param cache:                    | |
-|  |   imu_stage (500Hz) → imu_inc, imu_ang_vel, imu_acc                | |
+|  |   imu_stage (250Hz) → imu_ang_vel, imu_acc                         | |
 |  |   motor_group_a_stage (400Hz) → joints 1-6 pos/vel/torque          | |
 |  |   motor_group_b_stage (400Hz) → joints 7-12 pos/vel/torque         | |
-|  |   MotorParamCache (10Hz) → bus_voltage, bus_current                | |
 |  |                                                                     | |
 |  | Merges into single SensorData snapshot                               | |
 |  | Writes to composed_buffers (SHM double buffer → Mercury Controller) | |

@@ -110,11 +110,11 @@ struct SourceDoubleBuffer {
 
 // ============================================================
 // Simulated data structures matching Kuavo motor topology [1]
-// 6 motors per leg, 12 total
+// 5 motors per leg, 10 total (mirrors include/mercury_shm.h)
 // ============================================================
 
-static constexpr int MOTORS_PER_GROUP = 6;
-static constexpr int NUM_ACT_JOINT = 12;
+static constexpr int MOTORS_PER_GROUP = 5;
+static constexpr int NUM_ACT_JOINT = 2 * MOTORS_PER_GROUP;
 
 struct MotorGroupData {
     double joint_jpos[MOTORS_PER_GROUP];
@@ -167,8 +167,8 @@ static volatile bool g_running = true;
 static void signal_handler(int) { g_running = false; }
 
 // Per-source staging buffers (matching architecture) [1]
-static SourceDoubleBuffer<MotorGroupData> g_motor_grp_a;  // Left leg, motors 1-6
-static SourceDoubleBuffer<MotorGroupData> g_motor_grp_b;  // Right leg, motors 7-12
+static SourceDoubleBuffer<MotorGroupData> g_motor_grp_a;  // Left leg, motors 1-5
+static SourceDoubleBuffer<MotorGroupData> g_motor_grp_b;  // Right leg, motors 6-10
 static SourceDoubleBuffer<ImuData>        g_imu_stage;
 
 // Composed output
@@ -306,7 +306,7 @@ static void leg_thread_fn(int thread_idx, int group_offset,
         }
         prev_cycle_start = cycle_start;
 
-        // Simulate work: MIT encoding for 6 motors [7][8]
+        // Simulate work: MIT encoding for MOTORS_PER_GROUP motors [7][8]
         uint64_t work_start = get_monotonic_ns();
         simulate_mit_encoding_work(MOTORS_PER_GROUP);
 
@@ -764,7 +764,7 @@ int main(int argc, char* argv[]) {
     std::thread t_main(main_loop_thread_fn);
     std::thread t_leg_a(leg_thread_fn, 1, 0, &g_motor_grp_a,
                         &g_leg_a_preempted_count);
-    std::thread t_leg_b(leg_thread_fn, 2, 6, &g_motor_grp_b,
+    std::thread t_leg_b(leg_thread_fn, 2, MOTORS_PER_GROUP, &g_motor_grp_b,
                         &g_leg_b_preempted_count);
     std::thread t_imu(imu_thread_fn);
     std::thread t_composer(composer_thread_fn);

@@ -11,7 +11,7 @@ Type=simple
 Environment="MERCURY_CONTROLLER=/usr/local/bin/mercury_controller"
 Environment="MERCURY_CONTROLLER_FREQ=200"
 Environment="MERCURY_CONTROLLER_DUR=0"
-Environment="MERCURY_CONTROLLER_JOINTS=12"
+Environment="MERCURY_CONTROLLER_JOINTS=10"
 Environment="MERCURY_CONTROLLER_CPU=1"
 Environment="MERCURY_CONTROLLER_PRIO=84"
 ExecStart=/usr/local/bin/mercury-controller

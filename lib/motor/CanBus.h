@@ -3,7 +3,6 @@
 #include "CANAPI.h"
 #include "CanTransport.h"
 #include "Common.h"
-#include "composer/MotorParamCache.h"
 
 #include <atomic>
 #include <cstdint>
@@ -25,8 +24,8 @@
 class CanBus {
 public:
     /// Maximum device ID (1-based). Array slots 0..MAX_DEVICE_ID are allocated;
-    /// index 0 is unused. Device IDs 1..12 map directly to array indices.
-    static constexpr int MAX_DEVICE_ID = 12;
+    /// index 0 is unused. Device IDs 1..10 map directly to array indices.
+    static constexpr int MAX_DEVICE_ID = 10;
 
     /// Bus state derived from transport error frames (SocketCAN); UDP never leaves OK.
     enum class State : uint8_t { OK = 0, WARNING, PASSIVE, BUS_OFF };
@@ -75,9 +74,6 @@ public:
     void setCanHandles(std::map<HAL_CANHandle, std::shared_ptr<CANStorage>> *p_canHandles) {
         m_canHandles = p_canHandles;
     }
-    void setParamCache(mercury::MotorParamCache *p_paramCache) {
-        m_paramCache = p_paramCache;
-    }
 
     // Counters for telemetry / soak tests (relaxed atomics, read anywhere).
     uint64_t rxFrames() const { return m_rxFrames.load(std::memory_order_relaxed); }
@@ -108,7 +104,6 @@ private:
     std::mutex m_frameIdsMutex;
     std::map<int32_t, HAL_CANHandle> m_frameIds;  // pending reply: reply CAN ID -> CAN handle
     std::map<HAL_CANHandle, std::shared_ptr<CANStorage>> *m_canHandles = nullptr;
-    mercury::MotorParamCache *m_paramCache = nullptr;
 
     std::atomic<State> m_state{State::OK};
     std::atomic<uint64_t> m_rxFrames{0};

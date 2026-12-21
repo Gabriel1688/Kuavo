@@ -57,35 +57,6 @@ target_link_libraries(
 )
 
 add_executable(
-        test_actuator_logger
-        test_actuator_logger.cpp
-        ../include/mercury_shm.h
-)
-
-target_link_libraries(
-        test_actuator_logger
-        PRIVATE
-        pthread
-        rt
-        websockets
-)
-
-add_executable(
-        test_subscriber_influxdb
-        ../include/mercury_shm.h
-        test_subscriber_influxdb.cpp
-)
-
-target_link_libraries(
-        test_subscriber_influxdb
-        PRIVATE
-        pthread
-        rt
-        websockets
-        curl
-)
-
-add_executable(
         test_scheduling
         scheduling.cpp
 )

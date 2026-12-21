@@ -110,7 +110,6 @@ void ImuReader::run() {
     static constexpr int kBatch = 16;
     CanMsg batch[kBatch];
     struct epoll_event events[1];
-    const double dt = 1.0 / m_rateHz;
     const uint64_t reportEvery = static_cast<uint64_t>(m_rateHz * 5.0);  // one log line per 5 s
 
     while (!m_shutdown.load(std::memory_order_relaxed)) {
@@ -174,9 +173,6 @@ void ImuReader::run() {
             if (m_frameCount == m_numFrames) {
                 m_accumulator.timestamp_ns = msg.rx_ns != 0 ? msg.rx_ns : mercury::get_monotonic_ns();
                 m_accumulator.sequence = ++m_sequence;
-                for (int i = 0; i < 3; ++i) {
-                    m_accumulator.imu_inc[i] = m_accumulator.imu_ang_vel[i] * dt;
-                }
 
                 auto *stage = m_stage.load(std::memory_order_acquire);
                 if (stage) {

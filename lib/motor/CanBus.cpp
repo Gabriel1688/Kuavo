@@ -135,38 +135,13 @@ void CanBus::dispatch(const CanMsg &msg) {
     uint32_t FrameId = msg.id;
 
     // Parameter query response path (CAN ID 0x7FF, D[2] == 0x33 or 0x55).
-    // D[0..1] carry the motor CAN ID (little-endian). Cached RIDs go to the
-    // shared MotorParamCache; every response is also delivered to the motor's
-    // subscriber so Motor::getParam() works for RIDs the cache does not hold,
-    // and any pending reply (keyed by the master ID = CAN ID + 0x10) is released.
+    // D[0..1] carry the motor CAN ID (little-endian). Every response is delivered
+    // to the motor's subscriber (Motor::callback() -> setTempParam()), and any
+    // pending reply (keyed by the master ID = CAN ID + 0x10) is released.
     if (FrameId == 0x7ff && (msg.data[2] == 0x33 || msg.data[2] == 0x55)) {
         const uint16_t motorCanId = static_cast<uint16_t>(msg.data[0]) | (static_cast<uint16_t>(msg.data[1]) << 8);
         const int32_t deviceId = static_cast<int32_t>(motorCanId);
-        const uint8_t rid = msg.data[3];
-
-        if (m_paramCache != nullptr) {
-            double value;
-            if ((7 <= rid && rid <= 10) || (13 <= rid && rid <= 16) || (35 <= rid && rid <= 36)) {
-                value = static_cast<double>(utility::uint8sToUint32(msg.data[4], msg.data[5], msg.data[6], msg.data[7]));
-            } else {
-                const std::array<uint8_t, 4> floatBytes = {msg.data[4], msg.data[5], msg.data[6], msg.data[7]};
-                value = static_cast<double>(utility::uint8sToFloat(floatBytes));
-            }
-            constexpr uint8_t RID_BUS_VOLTAGE = 0x50;
-            constexpr uint8_t RID_BUS_CURRENT = 0x51;
-            constexpr uint8_t RID_REFLECTED_ROTOR_INERTIA = 0x52;
-            const size_t cacheIndex = static_cast<size_t>(deviceId) - 1;
-            if (deviceId >= 1 && cacheIndex < mercury::MotorParamCache::NUM_MOTORS) {
-                if (rid == RID_BUS_VOLTAGE) {
-                    m_paramCache->store_bus_voltage(cacheIndex, value);
-                } else if (rid == RID_BUS_CURRENT) {
-                    m_paramCache->store_bus_current(cacheIndex, value);
-                } else if (rid == RID_REFLECTED_ROTOR_INERTIA) {
-                    m_paramCache->store_reflected_rotor_inertia(cacheIndex, value);
-                }
-            }
-            SPDLOG_TRACE("param-cache --> {:04x} motor={} rid={:02x} value={}", msg.id, deviceId, rid, value);
-        }
+        SPDLOG_TRACE("param response --> {:04x} motor={} rid={:02x}", msg.id, deviceId, msg.data[3]);
 
         // Release a synchronous waiter, if any.
         {

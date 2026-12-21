@@ -19,8 +19,7 @@ static constexpr uint64_t HEARTBEAT_TIMEOUT_NS = mercury::HEARTBEAT_STALE_NS;
 
 Legged::Legged(int baseId,
                mercury::SharedMemoryLayout* shm,
-               mercury::SourceDoubleBuffer<mercury::MotorGroupStageData>* staging,
-               mercury::MotorParamCache* paramCache)
+               mercury::SourceDoubleBuffer<mercury::MotorGroupStageData>* staging)
     : baseId(baseId), m_shm(shm), m_staging(staging) {
     // Compute joint index offset: left leg = 0, right leg = MOTORS_PER_GROUP
     m_groupOffset = (baseId == 1) ? 0 : mercury::MOTORS_PER_GROUP;
@@ -32,7 +31,7 @@ Legged::Legged(int baseId,
     reset(Pose2d{0.0, 0.0, 0.0});
     int motorsPerLeg = Config::instance().motor().motorsPerLeg;
     for (int idx = baseId; idx < baseId + motorsPerLeg; idx++) {
-        motors.emplace_back(std::make_shared<Motor>(MotorType::DM8009, idx, paramCache));
+        motors.emplace_back(std::make_shared<Motor>(MotorType::DM8009, idx));
     }
     m_motorResponsive.resize(motors.size(), false);
     // Enable all motors
@@ -118,7 +117,7 @@ void Legged::controllerPeriodic() {
 #endif
 
     // Gate actuation on isEnabled().  Observation (motor feedback staging
-    // below) always runs so the Composer can track liveness and clear
+    // below) always runs so the staging block heartbeat keeps the leg observable and clears
     // staleness even while the leg is disabled.
     if (isEnabled()) {
         // Read Mercury_Command from SHM double buffer (lock-free)
@@ -182,11 +181,7 @@ void Legged::controllerPeriodic() {
         for (size_t i = 0; i < motors.size(); i++) {
             stageData.joint_jpos[i]  = motors[i]->getPosition();
             stageData.joint_jvel[i]  = motors[i]->getVelocity();
-            stageData.motor_jpos[i]  = motors[i]->getPosition();
-            stageData.motor_jvel[i]  = motors[i]->getVelocity();
             stageData.jtorque[i]     = motors[i]->getTorque();
-            stageData.mos_temperature[i]   = motors[i]->getStateTmos();
-            stageData.rotor_temperature[i] = motors[i]->getStateTrotor();
             stageData.motor_status[i] = static_cast<uint8_t>(motors[i]->getState());
 
             uint64_t lastUpdate = motors[i]->getLastUpdateTime();
@@ -207,8 +202,9 @@ void Legged::controllerPeriodic() {
         m_lastControllerStartNs = cp_start;
 
         // 4.9: Publish to staging buffer with current timestamp
+        stageData.foot_contact = contact.load(std::memory_order_relaxed) ? 1 : 0;  // no sole sensor yet: stays 0
         stageData.timestamp_ns = now_ns;
-        stageData.sequence = shm->composed_sequence.load(std::memory_order_relaxed) + 1;
+        stageData.sequence = ++m_stageSequence;
         staging->publish(stageData);
     }
     SPDLOG_DEBUG("[timing] {} controllerPeriodic duration_us={} interval_us={}",

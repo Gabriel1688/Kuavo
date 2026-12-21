@@ -430,7 +430,7 @@ bool DamiaoMotorTest::initStack() {
     std::this_thread::sleep_for(50ms);
 
     for (uint16_t id : motorIds_) {
-        auto motor = std::make_shared<Motor>(MotorType::DM8009, id, nullptr);
+        auto motor = std::make_shared<Motor>(MotorType::DM8009, id);
         stackMotors_.push_back(motor);
         stackMotorById_[id] = motor;
     }

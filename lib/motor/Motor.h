@@ -11,7 +11,6 @@
 #include <mutex>
 #include <vector>
 
-namespace mercury { class MotorParamCache; }
 
 static_assert(std::atomic<double>::is_always_lock_free,
               "std::atomic<double> must be lock-free for real-time use");
@@ -20,7 +19,7 @@ static_assert(std::atomic<double>::is_always_lock_free,
 class Motor {
 public:
     // Constructor
-    Motor(MotorType motor_type, uint32_t device_id, mercury::MotorParamCache* param_cache = nullptr);
+    Motor(MotorType motor_type, uint32_t device_id);
 
     // State getters
     /*
@@ -152,7 +151,6 @@ private:
 
     std::mutex m_transactionMutex;  // serializes commands per motor
 
-    mercury::MotorParamCache* m_paramCache = nullptr;
 
     std::shared_ptr<CAN> m_canHandle;
     client_observer_t<uint8_t> m_observer;

@@ -4,15 +4,11 @@
 #include "../src/subsystems/Legged.h"
 #include "Constants.h"
 #include "common/Config.h"
-#include "composer/Composer.h"
-#include "composer/MotorParamCache.h"
 #include "ds/BooleanEvent.h"
 #include "ds/EventLoop.h"
 #include "ds/GenericHID.h"
 #include "ds/XboxController.h"
-#include "logger/Logger.h"
 #include "mercury_shm.h"
-#include "mqtt/MqttClient.h"
 #include "robot/TimedRobot.h"
 #include "spdlog/cfg/env.h"
 #include "spdlog/fmt/ostr.h"
@@ -73,9 +69,8 @@ private:
     XboxController m_controller{0};
     GenericHID m_joystick{0};
 
-    mercury::MotorParamCache m_paramCache;
-    Legged leftLeg{Config::instance().findLeg("left")->baseId, nullptr, nullptr, &m_paramCache};
-    Legged rightLeg{Config::instance().findLeg("right")->baseId, nullptr, nullptr, &m_paramCache};
+    Legged leftLeg{Config::instance().findLeg("left")->baseId};
+    Legged rightLeg{Config::instance().findLeg("right")->baseId};
     Imu imu_subsystem;
 
     // SHM lifecycle helpers
@@ -83,20 +78,13 @@ private:
     void detachSharedMemory();
     void attachSharedMemory();
 
-    // Shared memory for health monitoring (lock-free composed buffer)
+    // Shared memory: command relay and per-source health monitoring (block heartbeats)
     mercury::SharedMemoryLayout* m_shm = nullptr;
-
-    // Composer thread and supporting infrastructure
-    mercury::SPSCRingBuffer<mercury::BatchLogRecord, mercury::LOG_RING_CAPACITY> m_logRing;
-    std::unique_ptr<mercury::Composer> m_composer;
-    std::unique_ptr<mercury::Logger> m_logger;
 
     // Supervisory loop state
     uint64_t m_cycle = 0;
     uint32_t m_imu_stale_counter = 0;
-
     // Timing state
-    MqttClient* m_mqtt = nullptr;
     uint64_t m_lastRobotStartNs = 0;
 
 };

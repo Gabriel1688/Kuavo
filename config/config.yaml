@@ -63,8 +63,8 @@ imu:
 # --- Motor ---
 motor:
   observer_ip: 127.0.0.1      # m_observer.wantedIP
-  max_can_device: 7            # device_id < 7 -> server 0 (left), >= 7 -> server 1 (right)
-  motors_per_leg: 6
+  max_can_device: 6            # device_id < 6 -> server 0 (left), >= 6 -> server 1 (right)
+  motors_per_leg: 5
   types:
     DM8009:
       id: 0
@@ -80,12 +80,12 @@ motor:
   legs:
     left:
       base_id: 1
-      device_ids: [ 1, 2, 3, 4, 5, 6 ]
+      device_ids: [ 1, 2, 3, 4, 5 ]
       motor_type: DM8009
       server_id: 0
     right:
-      base_id: 7
-      device_ids: [ 7, 8, 9, 10, 11, 12 ]
+      base_id: 6
+      device_ids: [ 6, 7, 8, 9, 10 ]
       motor_type: DM8009
       server_id: 1
 
@@ -95,12 +95,6 @@ logger:
   level: debug
   maxSize: 104857600
   rotation: 3
-
-data_logger:
-  enabled: true
-  downsample_every: 5
-  drain_batch_size: 10
-  ring_buffer_capacity: 256
 
 # --- Driver Station ---
 driver_station:
@@ -131,9 +125,7 @@ scheduling:
     main:        { policy: fifo,  priority: 75, cpu: 0 }
     left:        { policy: fifo,  priority: 90, cpu: 2 }
     right:       { policy: fifo,  priority: 90, cpu: 2 }
-    composer:    { policy: fifo,  priority: 85, cpu: 2 }
     can-rx-0:    { policy: fifo,  priority: 88, cpu: 3 }
     can-rx-1:    { policy: fifo,  priority: 88, cpu: 3 }
     imu-reader:  { policy: fifo,  priority: 80, cpu: 3 }
     mqtt-client: { policy: other, nice: 10,     cpu: 0 }
-    mqtt-logger: { policy: other, nice: 10,     cpu: 0 }

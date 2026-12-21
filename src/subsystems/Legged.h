@@ -15,7 +15,6 @@
 class Motor;
 
 namespace mercury {
-class MotorParamCache;
 struct SharedMemoryLayout;
 struct MotorGroupStageData;
 template<typename T> struct SourceDoubleBuffer;
@@ -44,8 +43,7 @@ public:
 
     Legged(int baseId,
            mercury::SharedMemoryLayout* shm = nullptr,
-           mercury::SourceDoubleBuffer<mercury::MotorGroupStageData>* staging = nullptr,
-           mercury::MotorParamCache* paramCache = nullptr);
+           mercury::SourceDoubleBuffer<mercury::MotorGroupStageData>* staging = nullptr);
 
     ~Legged();
 
@@ -254,7 +252,7 @@ private:
     std::vector<std::shared_ptr<Motor>> motors;
     std::atomic<bool> contact{false};
     int baseId = 0;
-    int m_groupOffset = 0;  // Joint index offset: 0 for left, 6 for right
+    int m_groupOffset = 0;  // Joint index offset: 0 for left, MOTORS_PER_GROUP for right
     std::chrono::steady_clock::time_point m_lastCheckTime{};
     std::vector<bool> m_motorResponsive;
     class CanBus* m_bus = nullptr;  // the bus this leg's motors live on (0 = left, 1 = right)
@@ -272,4 +270,5 @@ private:
 
     // Timing state
     uint64_t m_lastControllerStartNs = 0;
+    uint64_t m_stageSequence = 0;         // per-leg publish counter for the staging block
 };

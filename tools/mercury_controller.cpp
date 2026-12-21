@@ -1,13 +1,12 @@
 /**
  * @file mercury_controller.cpp
- * @brief Whole-body controller test — multi-source aware (v2 SHM layout)
+ * @brief Whole-body controller test: reads the three source blocks (v7 layout)
  *
- * Reads the composed SensorData (merged from 3 sources by the composer).
- * Detects per-source staleness independently.
- * Uses mercury_shm_v2.h — compatible with test_actuator_logger.
+ * Reads imu_stage, motor_group_a_stage and motor_group_b_stage directly, the
+ * way the real controller does, and measures per-source age and staleness.
  *
  * Usage:
- *   ./mercury_controller [-freq 200] [-dur 10] [-joints 12]
+ *   ./mercury_controller [-freq 200] [-dur 10] [-joints 10]
  *
  *   -dur 0 means run forever (until SIGINT/SIGTERM).
  */
@@ -151,18 +150,16 @@ public:
         layout_->magic.store(SHM_MAGIC, std::memory_order_release);
 
         std::memset(layout_->cmd_buffers, 0, sizeof(layout_->cmd_buffers));
-        std::memset(layout_->composed_buffers, 0, sizeof(layout_->composed_buffers));
 
         for (uint32_t i = 0; i < num_joints; i++) {
             layout_->motor_can_ids[i] = static_cast<uint16_t>(i + 1);
         }
 
-        printf("Controller v2 initialized: %u joints @ %u Hz (multi-source v2)\n",
+        printf("Controller initialized: %u joints @ %u Hz (v7 layout)\n",
                num_joints, control_freq);
         printf("SHM layout size: %zu bytes\n", sizeof(SharedMemoryLayout));
         printf("  ImuStageData:        %zu bytes\n", sizeof(ImuStageData));
         printf("  MotorGroupStageData: %zu bytes\n", sizeof(MotorGroupStageData));
-        printf("  Composed SensorData: %zu bytes\n", sizeof(SensorData));
         printf("  Command:             %zu bytes\n\n", sizeof(Command));
         return true;
     }
@@ -186,7 +183,8 @@ public:
         uint64_t imu_stale_count = 0, grpA_stale_count = 0, grpB_stale_count = 0;
 
         Command cmd{};
-        SensorData sensor{};
+        ImuStageData imu{};
+        MotorGroupStageData grpA{}, grpB{};
 
         for (uint32_t j = 0; j < num_joints_; j++) {
             cmd.enabled[j] = 1;
@@ -221,35 +219,36 @@ public:
             uint64_t write_end = get_monotonic_ns();
             write_stats_.record(write_end - write_start);
 
-            // ---- Timed SHM Read (composed sensor data) ----
+            // ---- Timed SHM Read (three source blocks, tear-safe) ----
             uint64_t read_start = get_monotonic_ns();
-            uint32_t rb = layout_->composed_write_idx.load(std::memory_order_acquire);
-            std::memcpy(&sensor, &layout_->composed_buffers[rb], sizeof(SensorData));
+            imu  = layout_->imu_stage.read();
+            grpA = layout_->motor_group_a_stage.read();
+            grpB = layout_->motor_group_b_stage.read();
             uint64_t read_end = get_monotonic_ns();
             read_stats_.record(read_end - read_start);
 
             // ---- Per-source staleness check ----
-            if (sensor.imu_sequence == last_imu_seq && iteration > 10)
+            if (imu.sequence == last_imu_seq && iteration > 10)
                 imu_stale_count++;
-            if (sensor.motor_group_a_sequence == last_grpA_seq && iteration > 10)
+            if (grpA.sequence == last_grpA_seq && iteration > 10)
                 grpA_stale_count++;
-            if (sensor.motor_group_b_sequence == last_grpB_seq && iteration > 10)
+            if (grpB.sequence == last_grpB_seq && iteration > 10)
                 grpB_stale_count++;
 
-            last_imu_seq  = sensor.imu_sequence;
-            last_grpA_seq = sensor.motor_group_a_sequence;
-            last_grpB_seq = sensor.motor_group_b_sequence;
+            last_imu_seq  = imu.sequence;
+            last_grpA_seq = grpA.sequence;
+            last_grpB_seq = grpB.sequence;
 
             // ---- Per-source age measurement ----
             uint64_t now = get_monotonic_ns();
-            if (sensor.imu_timestamp_ns > 0) {
-                imu_age_stats_.record(now - sensor.imu_timestamp_ns);
+            if (imu.timestamp_ns > 0) {
+                imu_age_stats_.record(now - imu.timestamp_ns);
             }
-            if (sensor.motor_group_a_timestamp_ns > 0) {
-                grpA_age_stats_.record(now - sensor.motor_group_a_timestamp_ns);
+            if (grpA.timestamp_ns > 0) {
+                grpA_age_stats_.record(now - grpA.timestamp_ns);
             }
-            if (sensor.motor_group_b_timestamp_ns > 0) {
-                grpB_age_stats_.record(now - sensor.motor_group_b_timestamp_ns);
+            if (grpB.timestamp_ns > 0) {
+                grpB_age_stats_.record(now - grpB.timestamp_ns);
             }
 
             // ---- Full cycle timing ----
@@ -257,11 +256,6 @@ public:
             uint64_t cycle_dur = cycle_end - cycle_start;
             cycle_stats_.record(cycle_dur);
             if (cycle_dur > loop_period_ns_) missed_deadlines++;
-
-            // ---- Compose latency (time between compose and read) ----
-            if (sensor.compose_timestamp_ns > 0) {
-                compose_age_stats_.record(now - sensor.compose_timestamp_ns);
-            }
 
             // ---- Sleep ----
             next_wakeup += loop_period_ns_;
@@ -284,9 +278,9 @@ public:
                 printf("  [%6.1fs] iter=%lu  imu_seq=%lu  grpA_seq=%lu  grpB_seq=%lu  "
                        "cycle=%.1fus  wake_p99<=%.0fus  wake_max=%.1fus\n",
                        t, iteration,
-                       sensor.imu_sequence,
-                       sensor.motor_group_a_sequence,
-                       sensor.motor_group_b_sequence,
+                       imu.sequence,
+                       grpA.sequence,
+                       grpB.sequence,
                        cycle_stats_.avg_us(),
                        wake_latency_.percentile_us(0.99),
                        wake_latency_.stats.max_us());
@@ -295,7 +289,7 @@ public:
 
         printf("\n");
         printf("============================================================\n");
-        printf("  CONTROLLER TIMING REPORT (v2 layout)\n");
+        printf("  CONTROLLER TIMING REPORT (v7 layout)\n");
         printf("============================================================\n");
         printf("  Total iterations:     %lu\n", iteration);
         printf("  Effective frequency:  %.1f Hz\n",
@@ -317,28 +311,27 @@ public:
         printf("\n");
         printf("  SHM Latency:\n");
         write_stats_.print("SHM write (cmd publish)");
-        read_stats_.print("SHM read (composed sensor)");
+        read_stats_.print("SHM read (3 source blocks)");
         cycle_stats_.print("Full cycle (compute+IO)");
         printf("\n");
         printf("  Per-Source Data Age (at read time):\n");
         imu_age_stats_.print("IMU data age");
         grpA_age_stats_.print("Motor Grp A data age");
         grpB_age_stats_.print("Motor Grp B data age");
-        compose_age_stats_.print("Compose snapshot age");
         printf("============================================================\n\n");
 
         printf("  Last sensor snapshot:\n");
         printf("    IMU ang_vel:     [%.3f, %.3f, %.3f]\n",
-               sensor.imu_ang_vel[0], sensor.imu_ang_vel[1], sensor.imu_ang_vel[2]);
-        printf("    Joint 0 pos:     %.4f rad\n", sensor.joint_jpos[0]);
-        printf("    Joint 6 pos:     %.4f rad  (from Grp B)\n", sensor.joint_jpos[6]);
-        printf("    rfoot_contact:   %u\n", sensor.rfoot_contact);
+               imu.imu_ang_vel[0], imu.imu_ang_vel[1], imu.imu_ang_vel[2]);
+        printf("    Joint 0 pos:     %.4f rad\n", grpA.joint_jpos[0]);
+        printf("    Joint %d pos:     %.4f rad  (from Grp B)\n", MOTORS_PER_GROUP, grpB.joint_jpos[0]);
+        printf("    foot contact:    L %u  R %u\n", grpA.foot_contact, grpB.foot_contact);
         printf("    IMU ts age:      %.1f us\n",
-               (get_monotonic_ns() - sensor.imu_timestamp_ns) / 1000.0);
+               (get_monotonic_ns() - imu.timestamp_ns) / 1000.0);
         printf("    Grp A ts age:    %.1f us\n",
-               (get_monotonic_ns() - sensor.motor_group_a_timestamp_ns) / 1000.0);
+               (get_monotonic_ns() - grpA.timestamp_ns) / 1000.0);
         printf("    Grp B ts age:    %.1f us\n",
-               (get_monotonic_ns() - sensor.motor_group_b_timestamp_ns) / 1000.0);
+               (get_monotonic_ns() - grpB.timestamp_ns) / 1000.0);
         printf("\n");
     }
 
@@ -364,7 +357,6 @@ private:
 
     TimingStats write_stats_, read_stats_, cycle_stats_;
     TimingStats imu_age_stats_, grpA_age_stats_, grpB_age_stats_;
-    TimingStats compose_age_stats_;
     WakeLatency wake_latency_;
 };
 

@@ -59,9 +59,7 @@ add_library(framework
 
         mqtt/Wrapper.cpp
         mqtt/MqttClient.cpp
-        logger/Logger.cpp
         imu/ImuReader.cpp
-        composer/Composer.cpp
         utility/Utility.cpp
 )
 set_target_properties(framework PROPERTIES DEBUG_POSTFIX "d")

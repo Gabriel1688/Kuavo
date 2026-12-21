@@ -1,21 +1,12 @@
 #include "Motor.h"
 #include "../../include/mercury_shm.h"
 #include "common/Config.h"
-#include "composer/MotorParamCache.h"
 #include "spdlog/spdlog.h"
 #include <stdexcept>
 #include <string>
 #include <utility/Utility.h>
 
-namespace {
-// RID-to-MotorParamCache mapping. Values must be confirmed against the
-// Damiao motor register map before deployment.
-constexpr uint8_t RID_BUS_VOLTAGE = 0x50;
-constexpr uint8_t RID_BUS_CURRENT = 0x51;
-constexpr uint8_t RID_REFLECTED_ROTOR_INERTIA = 0x52;
-}
-
-Motor::Motor(MotorType motor_type, uint32_t device_id, mercury::MotorParamCache* param_cache)
+Motor::Motor(MotorType motor_type, uint32_t device_id)
     : m_deviceId(device_id),
       m_motorType(motor_type),
       m_status(0),
@@ -23,8 +14,7 @@ Motor::Motor(MotorType motor_type, uint32_t device_id, mercury::MotorParamCache*
       m_stateDq(0.0),
       m_stateTau(0.0),
       m_stateTmos(0),
-      m_stateTrotor(0),
-      m_paramCache(param_cache) {
+      m_stateTrotor(0) {
     m_canHandle = std::make_shared<CAN>(device_id);
     m_observer.wantedIP = Config::instance().motor().observerIp;
     m_observer.packetHandler = &Motor::packetTrampoline;
@@ -194,7 +184,7 @@ void Motor::getRegParam(int RID) {
     data.registerParam.cmd = 0x33;
     data.registerParam.reg_id = RID;
     // Fire-and-forget: response arrives asynchronously via
-    // CanBus::dispatch() → MotorParamCache (lock-free atomics).
+    // CanBus::dispatch() → Motor::callback() → setTempParam().
     // No prepareWait()/waitResponse() — avoids blocking setMitControl()
     // in the 200 Hz leg thread which shares m_transactionMutex.
     sendMessage(data, 8, CMD_API_GET_MOTOR_PARAMETERS, false);
@@ -227,16 +217,6 @@ void Motor::callback(const uint8_t *msg, size_t size) {
     if (paramResult.valid) {
         m_paramsReceived.fetch_add(1, std::memory_order_relaxed);
         setTempParam(paramResult.rid, paramResult.value);
-        if (m_paramCache) {
-            const size_t idx = static_cast<size_t>(m_deviceId - 1);
-            if (paramResult.rid == RID_BUS_VOLTAGE) {
-                m_paramCache->store_bus_voltage(idx, paramResult.value);
-            } else if (paramResult.rid == RID_BUS_CURRENT) {
-                m_paramCache->store_bus_current(idx, paramResult.value);
-            } else if (paramResult.rid == RID_REFLECTED_ROTOR_INERTIA) {
-                m_paramCache->store_reflected_rotor_inertia(idx, paramResult.value);
-            }
-        }
         return;
     }
 

@@ -100,12 +100,6 @@ public:
         int rotation = 3;
     };
 
-    struct DataLogger {
-        bool enabled = true;
-        int downsampleEvery = 5;
-        int ringBufferCapacity = 256;
-    };
-
     // --- Scheduling (CAN-over-SPI plan, section 6) -----------------------------
     struct ThreadSched {
         std::string policy = "other";  // fifo | rr | other
@@ -138,7 +132,6 @@ public:
     const Imu &imu() const { return m_imu; }
     const Motor &motor() const { return m_motor; }
     const Logger &logger() const { return m_logger; }
-    const DataLogger &dataLogger() const { return m_dataLogger; }
     const DriverStation &driverStation() const { return m_driverStation; }
     const Scheduling &scheduling() const { return m_scheduling; }
 
@@ -158,7 +151,6 @@ private:
     Imu m_imu;
     Motor m_motor;
     Logger m_logger;
-    DataLogger m_dataLogger;
     DriverStation m_driverStation;
     Scheduling m_scheduling;
 

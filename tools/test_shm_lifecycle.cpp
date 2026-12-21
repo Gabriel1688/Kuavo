@@ -130,7 +130,7 @@ static pid_t launch_producer(const char* producer_path) {
         int devnull = open("/dev/null", O_WRONLY);
         if (devnull >= 0) { dup2(devnull, STDOUT_FILENO); dup2(devnull, STDERR_FILENO); close(devnull); }
         execl(producer_path, "mercury_controller",
-              "-freq", "200", "-dur", "1000", "-joints", "12", nullptr);
+              "-freq", "200", "-dur", "1000", "-joints", "10", nullptr);
         perror("execl");
         _exit(127);
     }

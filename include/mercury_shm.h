@@ -1,18 +1,25 @@
 #pragma once
 /**
- * @file mercury_shm.hpp
- * @brief Cross-platform shared memory + MQTT binary payload definitions
+ * @file mercury_shm.h
+ * @brief Shared-memory contract between the Kuavo robot process and the controller.
  *
- * Used on ARM edge (actuator+logger) and x86 remote (subscriber).
- * Struct packing guaranteed identical via explicit padding + sizeof assertions.
+ * One segment, SHM_NAME, laid out as SharedMemoryLayout. Every block has one
+ * writer; readers copy through SourceDoubleBuffer::read(), which is lock-free
+ * and tear-safe. Struct packing is pinned by the static_asserts at the end:
+ * the ARM robot and any x86 tool must agree byte for byte.
+ *
+ * Layout v7 (2026-12-20): 5 motors per leg, no composed frame. The controller
+ * reads the three source blocks (IMU, left leg, right leg) itself; the Kuavo
+ * process no longer runs a composer thread or an MQTT logger. Logging is the
+ * controller's job.
  *
  * Damiao feedback [2]: D[1:2]=POS(16-bit), D[3:4]=VEL(12-bit),
  *   D[4:5]=T(12-bit), D[6]=T_MOS, D[7]=T_Rotor
- * UDP-CAN frame [1]: 13 bytes = DLC(1) + CAN_ID(4) + DATA(8)
  */
 
 #include <atomic>
 #include <cstdint>
+#include <cstddef>
 #include <cstring>
 #include <cstdio>
 #include <ctime>
@@ -20,7 +27,7 @@
 
 // Cross-platform endianness guard — both ARM64 and x86-64 are LE
 static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
-              "Binary payload requires little-endian architecture");
+              "Shared-memory layout requires little-endian architecture");
 
 // Verify lock-free atomics on target platform
 static_assert(std::atomic<uint32_t>::is_always_lock_free,
@@ -28,12 +35,19 @@ static_assert(std::atomic<uint32_t>::is_always_lock_free,
 
 namespace mercury {
 
-static constexpr int NUM_ACT_JOINT = 12;
-static constexpr int MOTORS_PER_GROUP = 6;
+static constexpr int MOTORS_PER_GROUP = 5;                   // motors on one leg (one CAN bus)
+static constexpr int NUM_ACT_JOINT = 2 * MOTORS_PER_GROUP;  // both legs
 static constexpr const char* SHM_NAME = "/mercury_robot_ipc";
 static constexpr uint32_t SHM_MAGIC = 0x4D455243; // "MERC"
-static constexpr uint32_t SHM_VERSION = 5;
+static constexpr uint32_t SHM_VERSION = 7;
 static constexpr uint64_t HEARTBEAT_STALE_NS = 100'000'000ULL;  // 100ms
+
+// Source staleness, measured against each block's heartbeat_ns (CLOCK_MONOTONIC,
+// written by the producer with every publish). Shared by the robot process and
+// the controller so both sides draw the same line.
+static constexpr uint64_t IMU_STALE_TIMEOUT_MS         = 50;
+static constexpr uint64_t MOTOR_GROUP_STALE_TIMEOUT_MS = 100;
+static constexpr uint64_t IMU_CRITICAL_TIMEOUT_MS      = 200;
 
 enum class ShmLifecycle : uint32_t {
     UNINITIALIZED = 0,
@@ -42,11 +56,6 @@ enum class ShmLifecycle : uint32_t {
     SHUTTING_DOWN = 3,
     TERMINATED    = 4,
 };
-
-// MQTT topics — simplified, single robot per edge device
-static constexpr const char* MQTT_TOPIC_CMD    = "robot/command/bin";
-static constexpr const char* MQTT_TOPIC_SENSOR = "robot/sensor/bin";
-static constexpr const char* MQTT_TOPIC_STATUS = "robot/status";
 
 // ============================================================
 // Timing
@@ -87,58 +96,10 @@ inline uint64_t get_wallclock_ns() {
 }
 
 // ============================================================
-// Sensor Data — uses explicit padding for ARM/x86 compatibility
-// Fields map to Damiao feedback frame [2]:
-//   POS(16-bit), VEL(12-bit), T(12-bit), T_MOS, T_Rotor
+// Command — written by the controller, read by both leg threads
 // ============================================================
 
 #pragma pack(push, 1)
-
-struct SensorData {
-    // IMU data (from IMU mode streaming at 500Hz) [1]
-    double imu_inc[3];
-    double imu_ang_vel[3];
-    double imu_acc[3];
-
-    // Joint-level state — Damiao POS/VEL after gear ratio [2]
-    double joint_jpos[NUM_ACT_JOINT];
-    double joint_jvel[NUM_ACT_JOINT];
-
-    // Motor-level state — raw Damiao POS/VEL [2]
-    double motor_jpos[NUM_ACT_JOINT];
-    double motor_jvel[NUM_ACT_JOINT];
-
-    // Electrical measurements
-    double bus_current[NUM_ACT_JOINT];
-    double bus_voltage[NUM_ACT_JOINT];
-
-    // Torque — Damiao T (12-bit mapped to [-TMAX,TMAX]) [2]
-    double jtorque[NUM_ACT_JOINT];
-    double motor_current[NUM_ACT_JOINT];
-    double reflected_rotor_inertia[NUM_ACT_JOINT];
-
-    // Contact sensors + explicit padding
-    uint8_t rfoot_contact;
-    uint8_t lfoot_contact;
-    uint8_t _pad_contact[6];  // Explicit padding to 8-byte boundary
-
-    // Per-source timestamps
-    uint64_t imu_timestamp_ns;
-    uint64_t motor_group_a_timestamp_ns;
-    uint64_t motor_group_b_timestamp_ns;
-    uint64_t compose_timestamp_ns;
-
-    // Per-source sequence numbers
-    uint64_t imu_sequence;
-    uint64_t motor_group_a_sequence;
-    uint64_t motor_group_b_sequence;
-
-    // Per-leg controller timing (piggybacked from MotorGroupStageData)
-    uint32_t leg_a_duration_us;
-    uint32_t leg_a_interval_us;
-    uint32_t leg_b_duration_us;
-    uint32_t leg_b_interval_us;
-};
 
 struct Command {
     double jtorque_cmd[NUM_ACT_JOINT];
@@ -148,150 +109,41 @@ struct Command {
     double kd[NUM_ACT_JOINT];           // Damiao Kd [0,5] [2]
     uint8_t control_mode[NUM_ACT_JOINT]; // 0=MIT,1=PosVel,2=Vel,3=PosForce [3]
     uint8_t enabled[NUM_ACT_JOINT];     // nonzero=enable, 0=disable (controllers write 1/0)
-    uint8_t _pad_cmd[8];               // Explicit padding
+    uint8_t _pad_cmd[4];               // Explicit padding: 2*NUM_ACT_JOINT + pad = 24 (8-byte boundary)
     uint64_t timestamp_ns;
     uint64_t sequence;
 };
 
-// ============================================================
-// Binary MQTT Payload Header — validated on both sides
-// Robot identity is in the header, not the topic
-// ============================================================
-
-static constexpr uint16_t PAYLOAD_MAGIC = 0x4D52; // "MR"
-static constexpr uint8_t  PAYLOAD_VERSION = 1;
-
-enum class RecordType : uint8_t {
-    COMMAND       = 0x01,
-    SENSOR        = 0x02,
-    STATUS        = 0x03,
-    SENSOR_BATCH  = 0x04,  // Batched sensor+command samples
-};
-
-struct BinaryPayloadHeader {
-    uint16_t magic;          // 0x4D52 for validation
-    uint8_t  version;        // Protocol version
-    uint8_t  record_type;    // RecordType enum
-    uint32_t robot_id;       // Unique robot identifier
-    uint32_t payload_size;   // sizeof(Command) or sizeof(SensorData) from publisher
-    uint32_t _reserved;      // Future use
-    uint64_t sequence;       // Monotonic counter
-    uint64_t timestamp_ns;   // CLOCK_MONOTONIC nanoseconds
-};
-
 #pragma pack(pop)
 
-// Compile-time size assertions — must match on ARM and x86
-static_assert(sizeof(BinaryPayloadHeader) == 32,
-              "BinaryPayloadHeader size mismatch");
-// These will be verified at compile time on both architectures.
-// If they differ, the build fails before any data is transmitted.
-static_assert(sizeof(SensorData) % 8 == 0,
-              "SensorData must be 8-byte aligned");
 static_assert(sizeof(Command) % 8 == 0,
               "Command must be 8-byte aligned");
 
 // ============================================================
-// SPSC Ring Buffer — lock-free, single producer single consumer
-// Used in-process between composer thread and MQTT logger thread
+// Per-source staging blocks (one writer each)
+//   imu_stage            ImuReader, 250 Hz
+//   motor_group_a_stage  left leg thread, 200 Hz   (joints 0..MOTORS_PER_GROUP-1)
+//   motor_group_b_stage  right leg thread, 200 Hz  (joints MOTORS_PER_GROUP..NUM_ACT_JOINT-1)
+// A simulated plant writes all three in place of the robot process.
 // ============================================================
 
-struct LogRecord {
-    BinaryPayloadHeader header;
-    union {
-        Command    cmd;
-        SensorData sensor;
-    } data;
-};
-
-// ============================================================
-// Batch logging — accumulate N samples into one MQTT message
-// Reduces MQTT publish rate from 2000/s to ~500/s (at BATCH_SIZE=4)
-// ============================================================
-
-static constexpr size_t BATCH_SIZE = 4;
-
-struct SensorCommandPair {
-    SensorData sensor;
-    Command    cmd;
-};
-
-struct BatchLogRecord {
-    BinaryPayloadHeader header;     // record_type = SENSOR_BATCH
-    uint32_t sample_count;          // Actual number of valid pairs (1..BATCH_SIZE)
-    uint32_t _pad;
-    SensorCommandPair samples[BATCH_SIZE];
-};
-
-template<typename T, size_t Capacity>
-class SPSCRingBuffer {
-    static_assert((Capacity & (Capacity - 1)) == 0,
-                  "Capacity must be a power of 2");
-public:
-    bool push(const T& item) {
-        uint64_t head = head_.load(std::memory_order_relaxed);
-        uint64_t tail = tail_.load(std::memory_order_acquire);
-        if (head - tail >= Capacity) {
-            dropped_++;
-            return false;
-        }
-        buffer_[head & (Capacity - 1)] = item;
-        head_.store(head + 1, std::memory_order_release);
-        return true;
-    }
-
-    bool pop(T& item) {
-        uint64_t tail = tail_.load(std::memory_order_relaxed);
-        uint64_t head = head_.load(std::memory_order_acquire);
-        if (tail >= head) return false;
-        item = buffer_[tail & (Capacity - 1)];
-        tail_.store(tail + 1, std::memory_order_release);
-        return true;
-    }
-
-    size_t size() const {
-        return head_.load(std::memory_order_acquire) -
-               tail_.load(std::memory_order_acquire);
-    }
-
-    uint64_t dropped() const { return dropped_; }
-
-private:
-    std::atomic<uint64_t> head_{0};
-    std::atomic<uint64_t> tail_{0};
-    uint64_t dropped_ = 0;
-    T buffer_[Capacity];
-};
-
-static constexpr size_t LOG_RING_CAPACITY = 256;
-
-// ============================================================
-// Per-Source Staging Double Buffers (for shared memory)
-// ============================================================
-
-struct alignas(64) ImuStageData {
-    double imu_inc[3];
-    double imu_ang_vel[3];
-    double imu_acc[3];
+struct alignas(64) ImuStageData {   // 64 bytes: exactly one cache line
+    double imu_ang_vel[3];          // body frame [rad/s]
+    double imu_acc[3];              // body frame [g], as the IMU sends it
     uint64_t timestamp_ns;
     uint64_t sequence;
 };
 
 struct alignas(64) MotorGroupStageData {
+    // Joint state — Damiao POS/VEL/T, output side of the actuator [2]. One encoder
+    // per actuator and no transmission model, so there is no separate motor-side copy.
     double joint_jpos[MOTORS_PER_GROUP];
     double joint_jvel[MOTORS_PER_GROUP];
-    double motor_jpos[MOTORS_PER_GROUP];
-    double motor_jvel[MOTORS_PER_GROUP];
-    double bus_current[MOTORS_PER_GROUP];
-    double bus_voltage[MOTORS_PER_GROUP];
     double jtorque[MOTORS_PER_GROUP];
-    double motor_current[MOTORS_PER_GROUP];
-    double reflected_rotor_inertia[MOTORS_PER_GROUP];
-    uint8_t motor_status[MOTORS_PER_GROUP];
-    uint8_t _pad[2];
-    int32_t mos_temperature[MOTORS_PER_GROUP];
-    int32_t rotor_temperature[MOTORS_PER_GROUP];
-    // Controller timing (populated by leg thread, carried through Composer batch)
+    uint8_t motor_status[MOTORS_PER_GROUP];   // Damiao state byte per motor
+    uint8_t foot_contact;                     // this leg's foot, nonzero = in contact (0 until a sensor exists)
+    uint8_t _pad[2];                          // MOTORS_PER_GROUP + 1 + pad = 8 (4-byte boundary)
+    // Controller timing (populated by the leg thread; diagnostics)
     uint32_t controller_duration_us;   // controllerPeriodic execution time
     uint32_t controller_interval_us;   // interval since last controllerPeriodic
 
@@ -316,17 +168,72 @@ struct SourceDoubleBuffer {
         write_idx.store(wb, std::memory_order_release);  // release fence
     }
 
+    // Tear-safe copy of the current buffer. The writer only ever touches the
+    // buffer that is not current, so a copy can tear only if a whole publish
+    // completes while it runs (then a second publish may land in the buffer
+    // being read). A completed publish bumps sequence, so an unchanged
+    // sequence across the copy proves the copy is clean. Retries are rare:
+    // the copy is a few hundred bytes, a producer period is milliseconds.
     T read() const {
-        uint32_t rb = write_idx.load(std::memory_order_acquire);
         T result;
-        std::memcpy(&result, &buffers[rb], sizeof(T));
-        return result;
+        for (;;) {
+            uint64_t s0 = sequence.load(std::memory_order_acquire);
+            uint32_t rb = write_idx.load(std::memory_order_acquire);
+            std::memcpy(&result, &buffers[rb], sizeof(T));
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (sequence.load(std::memory_order_relaxed) == s0) return result;
+        }
+    }
+
+    // Age of the newest sample in ms; UINT64_MAX when nothing was ever published.
+    uint64_t age_ms(uint64_t now_ns) const {
+        uint64_t hb = heartbeat_ns.load(std::memory_order_acquire);
+        if (hb == 0) return UINT64_MAX;
+        return hb >= now_ns ? 0 : (now_ns - hb) / 1'000'000ULL;
     }
 };
 
 // ============================================================
-// Shared Memory Layout (between controller and actuator processes)
-// The SPSC ring buffer is NOT here — it is process-local
+// Debug blocks (first appended in layout v6, one writer each)
+// debug_truth: written by a simulated plant (ground truth from the physics
+//   engine); hardware never writes it, so its sequence stays 0.
+// debug_estimate: written by the controller (its base state estimate).
+// No Kuavo logic reads either block; they serve external tooling only.
+// ============================================================
+
+struct alignas(64) DebugTruthData {
+    uint32_t source;           // 0 = none, 1 = MuJoCo plant
+    uint32_t event_code;       // reserved for simulation scenarios (0 = none)
+    double base_pos[3];        // world frame [m]
+    double base_quat[4];       // w, x, y, z
+    double base_lin_vel[3];    // world frame [m/s]
+    double base_ang_vel[3];    // body frame [rad/s]
+    double foot_grf[2][3];     // [left, right] ground reaction force [N]
+    uint8_t foot_contact[2];   // [left, right] nonzero = in contact
+    uint8_t _pad2[6];          // Explicit padding to 8-byte boundary
+    double sim_time_s;
+    uint64_t timestamp_ns;
+    uint64_t sequence;
+};
+
+struct alignas(64) DebugEstimateData {
+    double base_pos[3];        // estimator frame (origin: stance foot) [m]
+    double base_quat[4];       // w, x, y, z
+    double base_lin_vel[3];    // [m/s]
+    double base_ang_vel[3];    // body frame [rad/s]
+    int32_t stance_foot;
+    int32_t phase;             // controller phase, -1 when no test runs
+    double ctrl_time_s;        // controller running time since start [s]
+    double test_time_s;        // time since the test took over from settling [s]
+    uint64_t timestamp_ns;
+    uint64_t sequence;
+};
+
+static_assert(sizeof(DebugTruthData) == 192, "DebugTruthData size mismatch");
+static_assert(sizeof(DebugEstimateData) == 192, "DebugEstimateData size mismatch");
+
+// ============================================================
+// Shared Memory Layout (between controller and robot process)
 // ============================================================
 
 struct SharedMemoryLayout {
@@ -336,14 +243,13 @@ struct SharedMemoryLayout {
     uint32_t control_freq_hz;
     std::atomic<uint32_t> lifecycle_state;
 
+    // Sensor sources, robot process (or simulated plant) -> controller.
     SourceDoubleBuffer<ImuStageData>        imu_stage;
     SourceDoubleBuffer<MotorGroupStageData> motor_group_a_stage;
     SourceDoubleBuffer<MotorGroupStageData> motor_group_b_stage;
 
-    SensorData composed_buffers[2];
-    std::atomic<uint32_t> composed_write_idx{0};
-    std::atomic<uint64_t> composed_sequence{0};
-
+    // Command, controller -> leg threads. Same double-buffer protocol, spelled
+    // out because Command is packed and carries no alignas.
     Command cmd_buffers[2];
     std::atomic<uint32_t> cmd_write_idx{0};
     std::atomic<uint64_t> cmd_sequence{0};
@@ -356,6 +262,10 @@ struct SharedMemoryLayout {
 
     uint16_t motor_can_ids[NUM_ACT_JOINT];
     uint32_t robot_id;
+
+    // Debug blocks, see above (appended in v6).
+    SourceDoubleBuffer<DebugTruthData>    debug_truth;
+    SourceDoubleBuffer<DebugEstimateData> debug_estimate;
 };
 
 static_assert(sizeof(std::atomic<uint32_t>) == sizeof(uint32_t),
@@ -368,6 +278,34 @@ static_assert(alignof(std::atomic<uint64_t>) == alignof(uint64_t),
               "atomic<uint64_t> must match uint64_t alignment for SHM compatibility");
 static_assert(sizeof(SharedMemoryLayout) % 8 == 0,
               "SharedMemoryLayout must be 8-byte aligned for cross-platform compatibility");
+
+// v7 layout pins: 5 motors per leg, 10 joints, three source blocks and the
+// command, no composed frame, no imu_inc, no motor telemetry, no motor-side
+// position/velocity copy. Nothing past the header keeps a v6 offset; a v6 peer
+// is rejected by the SHM_VERSION check. Any change here requires a bump.
+static_assert(sizeof(ImuStageData) == 64, "ImuStageData size mismatch");
+static_assert(sizeof(MotorGroupStageData) == 192, "MotorGroupStageData size mismatch");
+static_assert(sizeof(Command) == 440, "Command size mismatch");
+static_assert(offsetof(SharedMemoryLayout, lifecycle_state) == 16,
+              "offset of lifecycle_state changed");
+static_assert(offsetof(SharedMemoryLayout, imu_stage) == 64,
+              "offset of imu_stage changed");
+static_assert(offsetof(SharedMemoryLayout, motor_group_a_stage) == 256,
+              "offset of motor_group_a_stage changed");
+static_assert(offsetof(SharedMemoryLayout, motor_group_b_stage) == 704,
+              "offset of motor_group_b_stage changed");
+static_assert(offsetof(SharedMemoryLayout, cmd_buffers) == 1152,
+              "offset of cmd_buffers changed");
+static_assert(offsetof(SharedMemoryLayout, controller_heartbeat_ns) == 2048,
+              "offset of controller_heartbeat_ns changed");
+static_assert(offsetof(SharedMemoryLayout, robot_id) == 2080,
+              "offset of robot_id changed");
+static_assert(offsetof(SharedMemoryLayout, debug_truth) == 2112,
+              "offset of debug_truth changed");
+static_assert(offsetof(SharedMemoryLayout, debug_estimate) == 2560,
+              "offset of debug_estimate changed");
+static_assert(sizeof(SharedMemoryLayout) == 3008,
+              "SharedMemoryLayout v7 size mismatch");
 
 // Damiao motor protocol constants [2]
 static constexpr double P_MAX = 12.5;
@@ -386,4 +324,3 @@ inline double uint_to_double(uint16_t x, double min_v, double max_v, int bits) {
 }
 
 } // namespace mercury
-

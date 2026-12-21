@@ -8,7 +8,7 @@
 #   DAMIAO_SIMULATOR       path to the simulator binary
 #                          (default: /usr/local/bin/DamiaoSimulator)
 #   DAMIAO_SIMULATOR_IDS   comma-separated motor IDs
-#                          (default: 1,2,3,4,5,6)
+#                          (default: 1,2,3,4,5)
 #   DAMIAO_SIMULATOR_LOCAL local UDP port to bind
 #                          (default: 8886)
 #   DAMIAO_SIMULATOR_REMOTE remote UDP port to send feedback to
@@ -20,7 +20,7 @@
 set -e
 
 BIN="${DAMIAO_SIMULATOR:-/usr/local/bin/DamiaoSimulator}"
-IDS="${DAMIAO_SIMULATOR_IDS:-1,2,3,4,5,6}"
+IDS="${DAMIAO_SIMULATOR_IDS:-1,2,3,4,5}"
 LOCAL="${DAMIAO_SIMULATOR_LOCAL:-8886}"
 REMOTE="${DAMIAO_SIMULATOR_REMOTE:-8887}"
 

@@ -9,7 +9,7 @@
 #                            (default: /usr/local/bin/mercury_controller)
 #   MERCURY_CONTROLLER_FREQ  control frequency in Hz (default: 200)
 #   MERCURY_CONTROLLER_DUR   maximum run duration in seconds (default: 100000)
-#   MERCURY_CONTROLLER_JOINTS number of joints (default: 12)
+#   MERCURY_CONTROLLER_JOINTS number of joints (default: 10)
 #   MERCURY_CONTROLLER_CPU   core the 5 ms control thread is pinned to
 #                            (default: 1, the dedicated controller core; -1 = none)
 #   MERCURY_CONTROLLER_PRIO  SCHED_FIFO priority of that thread (default: 84; 0 = SCHED_OTHER)
@@ -22,7 +22,7 @@ set -e
 BIN="${MERCURY_CONTROLLER:-/usr/local/bin/mercury_controller}"
 FREQ="${MERCURY_CONTROLLER_FREQ:-200}"
 DUR="${MERCURY_CONTROLLER_DUR:-100000}"
-JOINTS="${MERCURY_CONTROLLER_JOINTS:-12}"
+JOINTS="${MERCURY_CONTROLLER_JOINTS:-10}"
 CPU="${MERCURY_CONTROLLER_CPU:-1}"
 PRIO="${MERCURY_CONTROLLER_PRIO:-84}"
 
