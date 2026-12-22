@@ -1,0 +1,23 @@
+#!/bin/bash
+# Kuavo Robot service wrapper
+#
+# Usage:
+#   kuavo-robot
+#
+# Environment variables:
+#   KUAVO    path to the Robot binary (default: /usr/local/bin/Kuavo)
+#
+# The systemd unit file Kuavo.service installs this wrapper as
+# /usr/local/bin/kuavo-robot and starts it automatically at boot. The wrapper
+# cannot be named Kuavo: that is the binary's own name in /usr/local/bin.
+
+set -e
+
+BIN="${KUAVO:-/usr/local/bin/Kuavo}"
+
+if [ ! -x "$BIN" ]; then
+    echo "Error: Kuavo binary not found or not executable: $BIN" >&2
+    exit 1
+fi
+
+exec "$BIN"

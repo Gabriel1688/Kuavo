@@ -1,0 +1,30 @@
+[Unit]
+Description=Kuavo Robot (attaches to the controller's shared memory)
+Documentation=https://github.com/cognition-x/Kuavo/blob/main/services/Kuavo
+After=network.target can-rt-tune.service
+Wants=dracobip-service.service
+
+[Service]
+Type=simple
+# The Robot binary path can be overridden via an Environment= line below
+# or by dropping a file into /etc/systemd/system/Kuavo.service.d/.
+Environment="KUAVO=/usr/local/bin/Kuavo"
+# Config is loaded from ../config/config.yaml relative to the working
+# directory (RobotBase.cpp), so run from a directory one level below the tree.
+WorkingDirectory=/home/gabriel/work/Kuavo/cmake-build-debug
+ExecStart=/usr/local/bin/kuavo-robot
+Restart=on-failure
+RestartSec=2
+
+# The controller (dracobip-service or mercury-controller) creates and removes
+# /dev/shm/mercury_robot_ipc; the Robot only attaches and retries until it
+# appears, so no segment cleanup belongs here.
+# Thread policies (SCHED_FIFO 75-90, CPUs 0/2/3) come from config.yaml
+# scheduling.threads; mlockall needs an unlimited memlock limit.
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
