@@ -1,5 +1,5 @@
 [Unit]
-Description=Damiao multi-motor simulator (right leg, motors 6-10 on can1)
+Description=Damiao multi-motor simulator (right leg, motors 6-10 on can0, CAN FD motor bus shared with the left leg)
 Documentation=https://github.com/cognition-x/Kuavo/blob/main/services/damiao-simulator
 # Needs the bus it sits on; on a hardware-free box that is a vcan from
 # vcan-interfaces.service (never enabled on the robot, where this unit has no
@@ -17,7 +17,7 @@ Type=simple
 # restores the wrapper's UDP defaults.
 Environment="DAMIAO_SIMULATOR=/usr/local/bin/DamiaoSimulator"
 Environment="DAMIAO_SIMULATOR_IDS=6,7,8,9,10"
-Environment="DAMIAO_SIMULATOR_CAN=can1"
+Environment="DAMIAO_SIMULATOR_CAN=can0"
 ExecStart=/usr/local/bin/damiao-simulator
 Restart=on-failure
 RestartSec=2

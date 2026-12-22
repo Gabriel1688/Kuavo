@@ -79,35 +79,49 @@ RX FIFO. Reasons:
 
 ### 3.2 Hardware: Waveshare 2-CH CAN FD HAT Rev2.1 in default "A" mode
 
-Left leg on CAN_0 (`can0`, SPI0), right leg on CAN_1 (`can1`, SPI1). The two
-channels sit on different SPI controllers, so the two legs never queue behind
-each other on one SPI message pump. The MCP2518FD's 2 KiB FIFO RAM and
-direct-from-xmit TX path suit 2,400 frames per second per bus.
+All 10 motors on CAN_0 (`can0`, SPI0) as one CAN FD bus; the IMU alone on
+CAN_1 (`can1`, SPI1) as classic CAN (decided 2026-12-22, TD-004, change
+`one-tick-leg-control-canfd`). One leg control tick drives both legs, so the
+motor bus sees one deterministic burst of 10 commands per period and the
+controller reads both legs' samples from the same tick. The MCP2518FD's 2 KiB
+FIFO RAM holds about 26 FD receive objects (76 bytes each), enough for the 10
+replies of one tick plus margin; the per-frame SPI cost is on the TX side,
+which is what TD-004 item 2 measures.
 
-### 3.3 Classic CAN at 1 Mbit/s, no CAN FD
+Until 2026-12-22 the layout was one leg per channel with the IMU sharing
+`can0`; `config/config.yaml` still reaches that layout (see 3.3, fallback).
 
-Bus load with 8-byte classic frames (about 110 to 135 bits each with stuffing):
+### 3.3 CAN FD on the motor bus, classic CAN on the IMU bus
 
-| Traffic | Frames / s | Bus utilisation |
-|---|---|---|
-| One leg: 6 commands + 6 replies at 200 Hz | 2 400 | 26 to 32 % |
-| IMU: 3 frames (0x515..0x517) at 250 Hz | 750 | 8 to 10 % |
-| One leg + IMU on the same bus | 3 150 | 35 to 43 % |
+Motor bus: 1 Mbit/s arbitration, 5 Mbit/s data phase, 8-byte payloads (the
+Damiao MIT and feedback frames are unchanged; only the frame format is FD with
+the bit-rate switch). The fitted Damiao motors have run at this rate with all
+10 on one harness, switched with Damiao's PC tool (`can_br` register). An FD
+frame with 8 data bytes costs about 48 to 55 µs on the wire at these rates.
 
-The IMU is light enough to share a leg bus, so only the two channels of the
-one HAT are needed.
+| Traffic | Frames / s | Wire time per tick | Bus utilisation |
+|---|---|---|---|
+| Motor bus, 400 Hz: 10 commands + 10 replies per tick | 8 000 | 1.0 to 1.1 ms of 2.5 ms | 40 to 45 % |
+| IMU bus, classic 1 Mbit/s: 3 frames (0x515..0x517) at 250 Hz | 750 | | 8 to 10 % |
 
-### 3.4 IMU: shares `can0` (left leg) from phase 5, on the E810 DTU UDP path until then
+Fallback with the same wiring: `can.buses[0].fd: false` and
+`control.leg_hz: 200`. Classic 8-byte frames (110 to 135 bits with stuffing)
+then cost about 2.4 ms of a 5 ms tick, around 50 % bus load.
+`services/can-interfaces` takes the FD set from `KUAVO_CAN_FD_IFACES`
+(default `can0`); an empty value brings both channels up classic.
+
+### 3.4 IMU: alone on `can1` (SPI1) from phase 5, on the E810 DTU UDP path until then
 
 The IMU keeps its current UDP + EByte E810 DTU link through phases 1 to 4.
-At phase 5 it is wired onto one of the two HAT channels, sharing the bus with
-that leg. There is no second HAT and no `can2`. `ImuReader` opens its own
-raw CAN socket on the shared interface with a filter for 0x515..0x517;
-SocketCAN delivers one frame to every socket whose filter matches, so the
-leg's `CanBus` socket (filtered to motor reply IDs and 0x7FF) never sees IMU
-frames and the IMU socket never sees motor frames. The IMU goes on `can0`:
-SPI0 has DMA and a deeper FIFO than the auxiliary SPI1 behind `can1`, so the
-extra 750 frames per second land where each frame costs the least CPU.
+At phase 5 it is wired onto CAN_1 (`can1`, SPI1), the HAT channel the motors
+do not use, as classic CAN at 1 Mbit/s. There is no second HAT and no
+`can2`. `ImuReader` opens its own raw CAN socket on `can1` with a filter for
+0x515..0x517; no motor socket is opened on that bus (CANAPI starts a `CanBus`
+only for buses a leg names as `server_id`). The reverse holds on `can0`: the
+motor sockets filter on reply IDs and 0x7FF, so a stray IMU frame there is
+counted and dropped. Until 2026-12-22 the IMU shared `can0` with the left leg;
+that layout needed the IMU's 750 frames per second on the DMA-capable SPI0,
+which the FD motor bus now fills instead.
 
 ### 3.5 The UDP bridge path is removed at the end
 
@@ -214,7 +228,7 @@ can:
 
 imu:
   transport: udp            # udp | socketcan   (switches at phase 5)
-  interface: can0           # shared with the left leg (SPI0 has DMA)
+  interface: can1           # the IMU's own channel (SPI1); motors are on can0
   base_id: 0x515
   num_frames: 3
 ```
@@ -269,7 +283,7 @@ dtoverlay=mcp251xfd,spi1-0,interrupt=24
 ```
 
 No further overlay is needed for the IMU; at phase 5 it is wired onto the
-CAN_0 terminal block alongside the left leg's motors.
+CAN_1 terminal block, the IMU's own channel (all motors are on CAN_0 since 2026-12-22).
 
 Pin the interface names with a udev rule keyed on the SPI device path
 (`/devices/platform/soc/*/spi0.0/net/can?` → `can0`, `spi1.0` → `can1`)
@@ -546,34 +560,42 @@ each tx = rx, no drops despite the junk traffic; no staleness; IMU unaffected.
 ### 7.1 Hardware-free (any Linux box, or the Pi before the HAT arrives)
 
 The virtual buses carry the hardware names, so the committed `config.yaml`
-(`transport: socketcan`, buses `can0`/`can1`, IMU on `can0`) and every
-diagnostic command are identical to the robot. Everything below the kernel
-driver is absent: no SPI, no bitrate, no arbitration, zero wire time.
+(`transport: socketcan`, motors on `can0` as CAN FD, IMU on `can1`,
+`control.leg_hz: 400`) and every diagnostic command are identical to the
+robot. Everything below the kernel driver is absent: no SPI, no bitrate, no
+arbitration, zero wire time. The vcan MTU stands in for the link mode: 72 on
+`can0` (what `fd on` gives the HAT channel), 16 on `can1`.
 
 ```bash
 # once per boot, or install services/vcan-interfaces.service (installation.md 7)
 sudo modprobe vcan
-for i in 0 1; do sudo ip link add can$i type vcan && sudo ip link set up can$i; done
+sudo ip link add can0 type vcan && sudo ip link set can0 mtu 72 && sudo ip link set up can0
+sudo ip link add can1 type vcan && sudo ip link set can1 mtu 16 && sudo ip link set up can1
 ```
 
-1. `test_socketcan_transport` passes with no argument (defaults to `can0`).
+1. `test_socketcan_transport` passes with no argument (classic sections on
+   `can1`, CAN FD sections on `can0`, FD refused on the 16-byte `can1`).
 2. Device simulators placed as the hardware will be, either through the units
    (`damiao-simulator-left`, `damiao-simulator-right`, `imu-simulator`, all
    SocketCAN by default) or by hand with the same arguments:
    `DamiaoSimulator -ids 1,2,3,4,5 -can can0`,
-   `DamiaoSimulator -ids 6,7,8,9,10 -can can1`,
-   `ImuSimulator -freq 250 -base_id 0x515 -can can0`.
+   `DamiaoSimulator -ids 6,7,8,9,10 -can can0`,
+   `ImuSimulator -freq 250 -base_id 0x515 -can can1`. The motor simulators
+   read the interface MTU and answer in FD with the bit-rate switch on `can0`.
 3. `dracobip_service` (the shared-memory producer), then `Kuavo` with the
    committed config; enable both legs with `tools/simDS.sh` (publishes the
    enabled-teleop DriverStation packet, `teleopInit` enables both legs).
-   All 10 motors answer every cycle, the IMU reader reports fresh data, the
-   per-second `[can]` counters and `ip -s link show can0 can1` show zero
-   dropped frames. `candump -t d can0` shows 5 command and 5 feedback frames
-   every 5 ms interleaved with the IMU triple every 4 ms; `can1` shows the
-   right leg's 10 frames per cycle.
-4. `canbusload can0@1000000 can1@1000000`: about 35 to 43 % on `can0`, about
-   27 % on `can1` (measured 37 % and 27 % on vcan, 2026-12-21). On a vcan the figure is computed from frame counts, not
-   measured; it is the load the HAT bench should reproduce.
+   All 10 motors answer every tick, the IMU reader reports fresh data, the
+   per-second `[can]` and `[tick]` counters and `ip -s link show can0 can1`
+   show zero dropped frames. `candump -t d can0` shows 10 command and 10
+   feedback frames every 2.5 ms, left leg (1..5) before right leg (6..10),
+   all FD with BRS; `can1` shows the IMU triple every 4 ms and nothing else.
+   `ps -T -p $(pidof Kuavo)` shows one `legs` thread and no `left`/`right`;
+   `shm_inspect` shows the two stage sequences within one of each other.
+4. `canbusload can0@1000000,5000000 can1@1000000`: about 40 to 45 % on
+   `can0`, 8 to 10 % on `can1` (the 200 Hz two-bus layout measured 37 % and
+   27 % on vcan, 2026-12-21). On a vcan the figure is computed from frame
+   counts, not measured; it is the load the HAT bench should reproduce.
 5. Shared-bus filtering: `candump can0,515:7FF` shows the IMU frames while the
    left leg's log shows none, and the Damiao simulator's own filter keeps the
    IMU frames out of its socket.
@@ -656,6 +678,45 @@ On any Linux box, or the Pi, with `vcan`:
   23 ms, the known 4f.5 consequence of no RT privilege on this VM. The IMU
   simulator paced at about 237 Hz instead of 250 on this VM (its own
   summary said 234.5 Hz); the reader counted every frame it sent.
+- 7.1 at 400 Hz on the CAN FD single motor bus (change
+  `one-tick-leg-control-canfd`): done 2026-12-22 on the same development VM
+  (RHEL 10, no RT privilege: SCHED_FIFO refused for `legs`, the controller
+  and the readers), as plain processes with the wrappers' arguments, both
+  legs enabled headlessly with `tools/simDS.sh`. Layout: `control.leg_hz`
+  400, motors 1..10 on `can0` with `fd: true`, IMU on `can1`. On the host
+  `can1` stayed at the vcan default MTU 72 (no root taken on this VM); the
+  unit's own command line was run in a user network namespace and gave
+  `can0` MTU 72, `can1` MTU 16, where `test_socketcan_transport` passed all
+  eight sections including the FD refusal on the 16-byte interface.
+  Run 1 (16 s enabled): a VM-wide pause at 14:59:53 made the controller
+  heartbeat 266 ms stale (the controller logged 262 ms worst lateness, the
+  tick 295 ms, at the same instant). Both legs were disabled in the same
+  tick with reason `producer heartbeat stale`, the Robot detached, then
+  re-attached 0.7 s later and the legs stayed disabled until an operator
+  re-enable: the intended fault behaviour, so the run was repeated.
+  Run 2, 62 s enabled: zero stale, disable, IMU-stale or error lines.
+  `[can]` bus0 `can0` tx=246690 rx=246690 `txfail=rxdrop=errframes=0`;
+  no bus1 (`motorBuses()` names `can0` only). `ip -s link` errors 0,
+  dropped 0 on both devices. `[tick] legs 400Hz`: 24564 ticks, 208 overruns
+  (0.85 %, re-based, never double-stepped), worst lateness 10.9 ms; step
+  durations left mean 114 µs, right mean 77 µs. `ps -T`: one `legs` thread
+  on CPU 2, no `left`/`right`. `shm_inspect` twice: left and right stage
+  sequences equal in both snapshots (12708/12708, 12750/12750). `candump -L
+  can0`: 495012 frames in 62.2 s (about 7960 frames/s), every one FD with
+  flags FDF+BRS and 8 data bytes; commands 001..00A 24564 each (394.8 Hz
+  effective), replies 011..01A 24750 each, 7FF 1866; command 006 followed
+  command 005 within 2 ms in 24563 of 24564 ticks (left then right); last
+  reply (01A) after the first command (001) p50 392 µs, p99 1337 µs, max
+  2490 µs, with zero wire time on vcan. `/proc/net/can/rcvlist_sff`: `can1`
+  carries only the IMU reader's 515, 516, 517; the motor filter (011..01A,
+  7FF) and the simulators' filters sit on `can0`. `candump -L can1`: 47235
+  frames, only 515/516/517, 707.7 frames/s (the IMU simulator paced at about
+  236 Hz on this VM). Controller: 27728 iterations, 277 overruns, worst
+  11.3 ms (no RT privilege). Orderly stop: Robot exits 0.5 s after SIGTERM
+  (`ControlTick[legs]: stopped`, SHM detached), the controller exits on
+  SIGINT and unlinks the segment, simulators exit on SIGTERM; `/dev/shm`
+  empty, nothing left. Note for scripts: Robot handles SIGTERM only, and a
+  background process started from a non-interactive shell ignores SIGINT.
 - Shared-bus filtering: `ImuSimulator -can can0` next to the left-leg
   `DamiaoSimulator` on the same interface. The IMU socket must never see a
   motor frame and the leg socket must never see an IMU frame.
@@ -708,7 +769,7 @@ SPI0, and bus-off on the real harness through the HAT.
 
 | # | Challenge | Impact if ignored | Mitigation |
 |---|---|---|---|
-| 1 | SPI1 is the BCM2835 auxiliary SPI: no DMA, 4-word FIFO, so `can1` costs more CPU per frame than `can0`. | Asymmetric latency between legs; CPU 3 load higher than estimated. | Measure the two channels separately in 7.4. This is why the IMU shares `can0`, the DMA-capable channel, rather than `can1`. Last resort: HAT mode "B" (four 0 Ω resistors on the front) moves CAN_1 to SPI0 CE1 / GPIO 24 so both channels use the DMA-capable SPI0 behind one pump. |
+| 1 | SPI1 is the BCM2835 auxiliary SPI: no DMA, 4-word FIFO, so `can1` costs more CPU per frame than `can0`. | Only the IMU bus pays this cost since 2026-12-22 (all motors are on `can0` / SPI0); was: asymmetric latency between legs; CPU 3 load higher than estimated. | Measure the two channels separately in 7.4. Since 2026-12-22 the IMU is the only user of `can1`, so its 750 frames per second are the whole SPI1 cost. |
 | 2 | Interrupt load: about 2,400 frames per second per channel, each a threaded IRQ plus an SPI transaction. | Starved IRQ thread fills the chip FIFO; frames vanish as `rx_over_errors`. | Section 6: CPU 3 dedicated, IRQ threads at 89 above `can-rx`. The `mcp251xfd` driver already reads every pending frame per interrupt. |
 | 3 | IMU shares a leg bus. | Fear of IMU frames delaying motor frames. | CAN arbitration favours the lower ID: motor commands (0x01..0x0C), replies (0x11..0x1C) and even 0x7FF parameter frames all sit below the IMU IDs 0x515..0x517, so the IMU can delay a motor frame by at most one frame time (about 135 µs) and never the reverse. Per-socket filters keep each consumer's queue clean. Confirm with `canbusload` and the round-trip p99 in 7.4. |
 | 4 | Error semantics change. The UDP bridge dropped frames silently; SocketCAN reports bus-off, error-passive and `ENOBUFS`. | Untested fault paths on the first real wiring fault. | `CAN_BUS_OFF` disable reason, per-bus counters in telemetry, operator re-enable flow unchanged. Unplug test in 7.4 is mandatory before any loaded test. |
@@ -738,10 +799,10 @@ SHM heartbeat gating are untouched, and bus-off disable is additive.
 | 2 | **vcan end-to-end** (phase 2): SocketCAN transport, filters, error handling, `-can` simulators. **Done 2026-12-12 on the Pi.** | 7.1 passes on a dev box and on the Pi. | none, no hardware involved |
 | 3 | **Pi bring-up without the robot** (phase 3 start): SPI on, overlays, udev, `can-interfaces.service`, `can-rt-tune.service`. | 7.2 loopback frames seen; both interfaces up; `mcp251xfd` IRQs counting only on CPU 3. | comment out the overlay lines, reboot |
 | 4 | **One motor on the bench** on a lab supply. | 7.3 passes; round-trip p99 under 1 ms. | none |
-| 5 | **Mixed run**: left leg on `can0`, right leg still on UDP through the E810 (per-bus `transport` override). 30 min on the stand, unloaded, then operator-enabled. | CAN leg equal or better than the UDP leg on round-trip p99 and overruns in the same run; `rx_over_errors` zero. | set bus 0 back to `udp`, re-plug its E810 |
+| 5 | **Mixed run**: motors on `can0` (CAN FD), IMU still on UDP through the E810 (per-bus `transport` override; the two-leg split of the earlier layout no longer applies). 30 min on the stand, unloaded, then operator-enabled. | CAN leg equal or better than the UDP leg on round-trip p99 and overruns in the same run; `rx_over_errors` zero. | set bus 0 back to `udp`, re-plug its E810 |
 | 6 | **Both legs on CAN**, 1 hour soak (7.4), then the existing supervised standing and walking procedure. | 7.4 targets met; unplug test passes. | both buses back to `udp`, re-plug both E810s |
 | 7 | **Apply the scheduling map** (section 6): dedicated CPU 1 for `mercury_controller` (service affinity, system-wide `CPUAffinity=0 2 3`, `isolcpus=1` cmdline, FIFO 84), application-side affinity, `mlockall`. Done as its own step so its effect is attributable. | 6.5 checks pass, including the CPU 1 exclusivity check and controller wake-up p99; 7.4 numbers equal or better than step 6. | remove the cmdline isolation and `system.conf` mask, drop the `scheduling:` block, controller back to OTHER |
-| 8 | **IMU onto the shared channel** (phase 5): already proven on `vcan0` in phase 4; move the IMU wiring to `can0` and set `imu.transport: socketcan`. | IMU at a steady 250 Hz; `canbusload` 35 to 43 % on that channel; motor round-trip p99 on it unchanged. | `imu.transport: udp`, re-plug the IMU to its E810 |
+| 8 | **IMU onto its own channel** (phase 5): already proven on vcan in phase 4; wire the IMU to `can1` (classic 1 Mbit/s) and set `imu.transport: socketcan`; all motors are on `can0` as CAN FD (3.2). | IMU at a steady 250 Hz; `canbusload` 35 to 43 % on that channel; motor round-trip p99 on it unchanged. | `imu.transport: udp`, re-plug the IMU to its E810 |
 | 9 | **Default flip and docs** (phase 5 end): `transport: socketcan` default everywhere, `installation.md` rewritten for the HAT. E810 units powered off but left wired for one week. | One week of normal operation without a CAN-related disable. | config flip, power the E810s back on |
 | 10 | **Removal** (phase 6): delete `UdpCanTransport`, `udp:` config, UDP simulator modes and services, `ImuCanFrame`; remove the E810 hardware. | Build and 7.1 green with UDP gone. | `git revert` of the single removal commit |
 
@@ -757,7 +818,7 @@ scheduling change can never be confused with a transport change in the numbers.
 | 2. SocketCAN | **Done 2026-12-12.** `SocketCanTransport` (filters, error frames, kernel timestamps), socketcan branch in the CANAPI factory, bus-state decoding and `CAN_BUS_OFF` leg disable, `-can IFNAME` in both simulators, `test_socketcan_transport`, parameter-response dispatch fix. Builds clean; UDP regression unchanged (tx = rx, zero failures). Verified on the Pi on `vcan0`/`vcan1`: transport test all green (2,400/2,400 frames, filters, timestamps), `Kuavo` with `transport: socketcan` against both simulators tx = rx (35,254 / 31,952), injected bus-off disabled only the right leg, clean exit. | 1 |
 | 3. Pi bring-up | HAT fitted, overlays, udev names, `can-interfaces.service`, `can-rt-tune.service`, `can-utils`, loopback test, one-motor test, mixed run, two-leg soak with numbers recorded. Legs on CAN, IMU still on E810 UDP. | 2, hardware |
 | 4. IMU code | **Done 2026-12-12.** `ImuReader` on `CanTransport` (udp or socketcan from `imu:` config), device layout from the capture (0x515..0x517, 250 Hz, gyro then linear acc), `ImuSimulator` on the same layout with `-can`, dead duplicate `src/subsystems/ImuReader.*` removed. Verified on the Pi: IMU reader on `vcan0` shared with the left-leg simulator at exactly 250 cycles/s, zero out-of-range frames, zero drops, motor buses unaffected (tx = rx); UDP path unchanged. IMU hardware untouched. | 2 |# Plan: CAN over SPI on the Raspberry Pi RT host
-| 5. Cut-over | Scheduling map applied (section 6), IMU wired onto `can0` alongside the left leg and taken off the E810 DTU, `transport: socketcan` default for motors and IMU, shared-bus soak repeated, `installation.md` rewritten for the HAT. | 3, 4 |
+| 5. Cut-over | Scheduling map applied (section 6), IMU wired onto `can1` (its own channel since 2026-12-22) and taken off the E810 DTU, `transport: socketcan` default for motors and IMU, shared-bus soak repeated, `installation.md` rewritten for the HAT. | 3, 4 |
 | 6a. Scheduling | **Done 2026-12-13, activated and verified on the Pi** (isolcpus=1, drop-ins, controller service on CPU 1 at FIFO 84: wake-up p99 under 20 µs, max 25 µs over 108 s; one-hour soak with CPU 0 load: p99 under 20 µs, max 42.6 µs, 4.37 M frames per bus tx = rx; every Kuavo thread on its configured core and priority; buses tx = rx). Code: `scheduling:` config block and `rt::applyThreadConfig` on every RT thread (`lib/common/ThreadPolicy.*`), `mlockall` in `RobotBase`, IRQ placement check in `robotInit`, `mercury_controller -cpu 1 -prio 84` with wake-up latency histogram, `can-rt-tune.service`, `mercury-controller.service` affinity and memlock, `system.conf.d` and `user.slice.d` drop-ins. Root-level install (drop-ins, `isolcpus=1` cmdline, `setcap`) and the 6.5 verification are pending; see `installation.md` section 3.4. | none for the code; root on the Pi to activate |
 | 6. Removal | Delete `UdpCanTransport`, `udp:` config, UDP modes of both simulators, UDP simulator services, `ImuCanFrame`. Simulators run on `vcan` only. | 5, one clean week on CAN |
 
@@ -770,7 +831,7 @@ the HAT arriving. Keep phase 6 as its own commit so it is trivially revertible.
    motors use the same default; only touch it if `candump` shows CRC errors.
 2. Interface names `can0` / `can1` fixed by udev path, not probe order.
 3. `txqueuelen 32` rather than the wiki's 65536.
-4. IMU shares `can0` (left leg). SPI0 has DMA and the deeper FIFO, so the extra 750 frames per second land on the channel with the cheaper per-frame cost; `can1` on the auxiliary SPI1 carries only its leg.
+4. IMU alone on `can1` (SPI1) since 2026-12-22; the FD motor bus takes `can0` / SPI0 (DMA, deeper FIFO) because it carries 8000 frames per second against the IMU's 750. Until then the IMU shared `can0` with the left leg.
 5. `mercury_controller` alone on CPU 1 at FIFO 84. The priority value is
    secondary once the core is exclusive; 84 only has to clear the default
    IRQ-thread level in case something is ever misrouted onto CPU 1.

@@ -252,6 +252,16 @@ public:
                    static_cast<socklen_t>(filters.size() * sizeof(struct can_filter)));
         int off = 0;
         setsockopt(sockfd_, SOL_CAN_RAW, CAN_RAW_RECV_OWN_MSGS, &off, sizeof(off));
+        // Follow the interface: an FD link (MTU 72, as the robot's motor bus) gets
+        // FD frames with the bit-rate switch; a classic link keeps classic frames.
+        struct ifreq mtu;
+        memset(&mtu, 0, sizeof(mtu));
+        strncpy(mtu.ifr_name, canIf_.c_str(), IFNAMSIZ - 1);
+        canFd_ = (ioctl(sockfd_, SIOCGIFMTU, &mtu) == 0 && mtu.ifr_mtu == CANFD_MTU);
+        if (canFd_) {
+            int on = 1;
+            setsockopt(sockfd_, SOL_CAN_RAW, CAN_RAW_FD_FRAMES, &on, sizeof(on));
+        }
         struct sockaddr_can addr;
         memset(&addr, 0, sizeof(addr));
         addr.can_family = AF_CAN;
@@ -327,9 +337,9 @@ public:
                     ssize_t numBytes;
                     if (!canIf_.empty()) {
                         // SocketCAN: repack the kernel frame into the 13-byte wire layout the parser expects.
-                        struct can_frame cf;
+                        struct canfd_frame cf;  // classic or FD, same header; payloads are 8 bytes either way
                         numBytes = read(sockfd_, &cf, sizeof(cf));
-                        if (numBytes == static_cast<ssize_t>(sizeof(cf))) {
+                        if (numBytes == CAN_MTU || numBytes == CANFD_MTU) {
                             msg[0] = 0x08;
                             set_can_id(msg, cf.can_id & CAN_SFF_MASK);
                             memcpy(&msg[5], cf.data, 8);
@@ -359,6 +369,7 @@ private:
     int remotePort_;
     struct sockaddr_in remoteAddr_;
     std::string canIf_;   // non-empty: SocketCAN interface instead of UDP
+    bool canFd_ = false;  // interface carries CAN FD (MTU 72): reply in FD with BRS
 
     // Motor instances keyed by CAN ID
     std::map<uint16_t, MotorState> motors_;
@@ -755,12 +766,14 @@ private:
 
     void sendResponse(const uint8_t* data, size_t len) {
         if (!canIf_.empty()) {
-            struct can_frame cf;
+            struct canfd_frame cf;
             memset(&cf, 0, sizeof(cf));
             cf.can_id = extract_can_id(data) & CAN_SFF_MASK;
             cf.len = 8;
             memcpy(cf.data, &data[5], 8);
-            if (write(sockfd_, &cf, sizeof(cf)) != static_cast<ssize_t>(sizeof(cf))) {
+            if (canFd_) cf.flags = CANFD_BRS;
+            const size_t wire = canFd_ ? CANFD_MTU : CAN_MTU;
+            if (write(sockfd_, &cf, wire) != static_cast<ssize_t>(wire)) {
                 SPDLOG_WARN("CAN write failed: {}", strerror(errno));
             }
             return;

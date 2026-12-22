@@ -54,6 +54,7 @@ add_library(framework
         robot/IterativeRobotBase.cpp
         robot/TimedRobot.cpp
         robot/SubsystemBase.cpp
+        robot/ControlTick.cpp
 
         motor/CAN.cpp
         motor/CANAPI.cpp

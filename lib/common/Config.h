@@ -2,6 +2,7 @@
 
 #include <array>
 #include <map>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -44,9 +45,10 @@ public:
 
     // --- CAN transport ---------------------------------------------------------
     struct CanBusCfg {
-        int id = 0;                 // 0 = left leg bus, 1 = right leg bus
+        int id = 0;                 // bus number; legs pick a bus by motor.legs[].server_id
         std::string interface;      // SocketCAN interface name (phase 2), e.g. "can0"
         std::string transport;      // optional per-bus override of Can::transport
+        bool fd = false;            // CAN FD link (1 Mbit/s arbitration, 5 Mbit/s data), 8-byte payloads
     };
 
     struct Can {
@@ -88,7 +90,6 @@ public:
 
     struct Motor {
         std::string observerIp;
-        int maxCanDevice = 0;
         int motorsPerLeg = 0;
         std::vector<MotorType> types;
         std::vector<Leg> legs;
@@ -100,6 +101,11 @@ public:
         int rotation = 3;
     };
 
+    // --- Control -------------------------------------------------------------
+    struct Control {
+        int legHz = 400;               // leg control tick rate; both legs step once per tick
+        uint64_t legPeriodNs() const { return 1'000'000'000ULL / static_cast<uint64_t>(legHz); }
+    };
     // --- Scheduling (CAN-over-SPI plan, section 6) -----------------------------
     struct ThreadSched {
         std::string policy = "other";  // fifo | rr | other
@@ -134,6 +140,15 @@ public:
     const Logger &logger() const { return m_logger; }
     const DriverStation &driverStation() const { return m_driverStation; }
     const Scheduling &scheduling() const { return m_scheduling; }
+    const Control &control() const { return m_control; }
+    /** Bus number of the leg that owns `deviceId`, or -1 when no leg lists it. */
+    int busForDevice(int deviceId) const;
+    /** Device ids of every motor whose leg names `busId` as its server_id. */
+    std::vector<int> devicesOnBus(int busId) const;
+    /** Distinct bus numbers named by the legs, ascending. */
+    std::vector<int> motorBuses() const;
+    /** The can.buses entry for `busId`, or nullptr. */
+    const CanBusCfg *findBus(int busId) const;
 
     /** Find a motor-type descriptor by name (e.g. "DM8009"). */
     const MotorType *findMotorType(const std::string &name) const;
@@ -153,6 +168,7 @@ private:
     Logger m_logger;
     DriverStation m_driverStation;
     Scheduling m_scheduling;
+    Control m_control;
 
     static std::string s_yamlPath;
 };

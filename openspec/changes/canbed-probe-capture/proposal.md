@@ -27,3 +27,4 @@ The only bus captures so far come from a Windows bus-analyser that is not always
 - **Hardware**: two CANBed RP2040 boards, CAN_H and CAN_L tapped on each bus, termination switch off on a terminated bus. The probe is listen-only and never acknowledges or transmits.
 - **Where it runs**: the logger runs where the boards are plugged in, the Windows PC or this VM once USB passthrough is enabled; the CSVs go to the converter on Linux either way.
 - **Not in this change**: MCAP output, the converter's microsecond reader, CAN FD, a live view, an enclosure or wiring harness.
+- **Motor bus**: since 2026-12-22 the motors run on one CAN FD bus (`can0`, change `one-tick-leg-control-canfd`). The MCP2515 cannot decode FD frames, so a probe on `can0` captures nothing; the probe's place is `can1`, the IMU bus, and the motor bus stays with the Windows analyser.

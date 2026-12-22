@@ -9,6 +9,9 @@
  */
 #include "motor/CanBus.h"
 #include "motor/CanTransport.h"
+#include "robot/ControlTick.h"
+#include "common/Config.h"
+#include "spdlog/sinks/base_sink.h"
 #include "spdlog/spdlog.h"
 
 #include <linux/can/error.h>
@@ -140,9 +143,51 @@ CANFrameId frameFor(uint8_t device) {
     return f;
 }
 
+
+// A tick member standing in for one leg: counts steps, records the step at
+// which it was first faulted and stays "disabled" afterwards (design D10).
+class LegStub final : public ControlTickMember {
+public:
+    explicit LegStub(std::string n) : m_name(std::move(n)) {}
+    std::string getName() const override { return m_name; }
+    void tickDrainMessages() override {}
+    bool tickStep(uint64_t) override {
+        steps.fetch_add(1);
+        return true;
+    }
+    void onMotorBusFault() override {
+        if (faults.fetch_add(1) == 0) faultedAtStep = steps.load();
+        disabled = true;
+    }
+    std::atomic<int> steps{0};
+    std::atomic<int> faults{0};
+    std::atomic<int> faultedAtStep{-1};
+    std::atomic<bool> disabled{false};
+private:
+    std::string m_name;
+};
+
+// Counts warnings whose text contains a needle (for "exactly one warning").
+class CountingSink final : public spdlog::sinks::base_sink<std::mutex> {
+public:
+    explicit CountingSink(std::string needle) : m_needle(std::move(needle)) {}
+    std::atomic<int> hits{0};
+protected:
+    void sink_it_(const spdlog::details::log_msg &msg) override {
+        if (msg.level == spdlog::level::warn &&
+            std::string(msg.payload.data(), msg.payload.size()).find(m_needle) != std::string::npos) {
+            hits.fetch_add(1);
+        }
+    }
+    void flush_() override {}
+private:
+    std::string m_needle;
+};
 }  // namespace
 
-int main() {
+int main(int argc, char **argv) {
+    // The tick applies the scheduling: block of config.yaml to its thread.
+    Config::init(argc > 1 ? argv[1] : "config/config.yaml");
     spdlog::set_level(spdlog::level::warn);  // the fault paths log; keep the console readable
     printf("CanBus fault paths on a fake transport\n");
 
@@ -218,6 +263,62 @@ int main() {
     const int sentBefore = fake->sent.load();
     bus.sendMsg(frameFor(5), payload, 8, false, nullptr);
     check(fake->sent.load() == sentBefore, "unbound device 5: nothing reaches the transport");
+
+    // 6b. a stray IMU frame on the motor bus is counted but reaches no motor
+    {
+        const auto rxBefore = bus.rxFrames();
+        const int callsBefore = sub.calls.load();
+        fake->inject(feedback(0x515, 0xEE));
+        check(waitFor([&] { return bus.rxFrames() == rxBefore + 1; }), "0x515 on the motor bus is counted as received");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        check(sub.calls.load() == callsBefore, "0x515 is delivered to no motor subscriber");
+    }
+
+    // 6c. one shared motor bus, one tick: bus-off disables both legs in the
+    //     same tick and they stay disabled after the bus recovers (D10)
+    {
+        ControlTick tick("legs-test", 2'500'000);
+        LegStub left("left"), right("right");
+        tick.add(left);
+        tick.add(right);
+        tick.setBusMonitor([&] { return bus.state() == CanBus::State::BUS_OFF; });
+        tick.start();
+        check(waitFor([&] { return left.steps.load() > 20; }), "tick steps both leg stubs while the bus is OK");
+        check(left.faults.load() == 0 && right.faults.load() == 0, "no fault while the bus is OK");
+        fake->inject(errorFrame(CAN_ERR_BUSOFF));
+        check(waitFor([&] { return bus.state() == CanBus::State::BUS_OFF; }), "shared bus goes BUS_OFF");
+        check(waitFor([&] { return left.faults.load() > 0 && right.faults.load() > 0; }),
+              "both legs receive the bus fault");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        check(left.faultedAtStep.load() == right.faultedAtStep.load(),
+              "both legs were disabled in the same tick");
+        fake->inject(errorFrame(CAN_ERR_RESTARTED));
+        check(waitFor([&] { return bus.state() == CanBus::State::OK; }), "shared bus returns to OK");
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        const int lf = left.faults.load(), rf = right.faults.load();
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        check(left.faults.load() == lf && right.faults.load() == rf, "no further fault calls once the bus is OK");
+        check(left.disabled.load() && right.disabled.load(), "both legs are still disabled after the bus recovered");
+        tick.stop();
+    }
+
+    // 6d. the rate check warns exactly once (D12)
+    {
+        auto sink = std::make_shared<CountingSink>("differs from");
+        auto prev = spdlog::default_logger();
+        spdlog::set_default_logger(std::make_shared<spdlog::logger>("count", sink));
+        spdlog::set_level(spdlog::level::warn);
+        ControlTick slow("legs-test", 5'000'000);   // 200 Hz legs
+        slow.checkRate(400, "controller");           // 400 Hz controller
+        slow.checkRate(400, "controller");
+        slow.checkRate(400, "controller");
+        check(sink->hits.load() == 1, "leg_hz 200 against a 400 Hz controller warns exactly once");
+        ControlTick same("legs-test", 2'500'000);
+        same.checkRate(400, "controller");
+        spdlog::set_default_logger(prev);
+        spdlog::set_level(spdlog::level::warn);
+        check(sink->hits.load() == 1, "matching rates do not warn");
+    }
 
     // 7. after close(), sends fail fast and the RX thread is gone
     check(bus.close(), "close() stops the bus");

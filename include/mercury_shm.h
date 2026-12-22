@@ -122,8 +122,8 @@ static_assert(sizeof(Command) % 8 == 0,
 // ============================================================
 // Per-source staging blocks (one writer each)
 //   imu_stage            ImuReader, 250 Hz
-//   motor_group_a_stage  left leg thread, 200 Hz   (joints 0..MOTORS_PER_GROUP-1)
-//   motor_group_b_stage  right leg thread, 200 Hz  (joints MOTORS_PER_GROUP..NUM_ACT_JOINT-1)
+//   motor_group_a_stage  left leg, leg tick at control.leg_hz (default 400)   (joints 0..MOTORS_PER_GROUP-1)
+//   motor_group_b_stage  right leg, same tick, stepped after the left leg      (joints MOTORS_PER_GROUP..NUM_ACT_JOINT-1)
 // A simulated plant writes all three in place of the robot process.
 // ============================================================
 
@@ -144,8 +144,8 @@ struct alignas(64) MotorGroupStageData {
     uint8_t foot_contact;                     // this leg's foot, nonzero = in contact (0 until a sensor exists)
     uint8_t _pad[2];                          // MOTORS_PER_GROUP + 1 + pad = 8 (4-byte boundary)
     // Controller timing (populated by the leg thread; diagnostics)
-    uint32_t controller_duration_us;   // controllerPeriodic execution time
-    uint32_t controller_interval_us;   // interval since last controllerPeriodic
+    uint32_t controller_duration_us;   // this leg's own step duration within the tick
+    uint32_t controller_interval_us;   // interval since the previous tick start
 
     uint64_t timestamp_ns;
     uint64_t sequence;

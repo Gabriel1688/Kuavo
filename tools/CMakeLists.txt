@@ -129,6 +129,25 @@ target_link_libraries(
         rt
 )
 
+# Shared leg scheduler and standalone loop checks (see file header).
+add_executable(
+        test_control_tick
+        test_control_tick.cpp
+)
+target_include_directories(
+        test_control_tick
+        PRIVATE
+        ${PROJECT_SOURCE_DIR}/lib
+        ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+        test_control_tick
+        PRIVATE
+        framework
+        pthread
+        rt
+)
+
 add_executable(
         test_canbus_faults
         test_canbus_faults.cpp

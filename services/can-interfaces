@@ -1,16 +1,26 @@
 #!/bin/bash
-# Bring up the robot's CAN interfaces for classic CAN at 1 Mbit/s.
+# Bring up the robot's CAN interfaces on the Waveshare 2-CH CAN FD HAT.
 # Used by can-interfaces.service; run before Kuavo starts.
 #
+# Bus layout (config/config.yaml): can0 carries all 10 motors as CAN FD
+# (1 Mbit/s arbitration, 5 Mbit/s data phase); can1 carries the IMU alone as
+# classic CAN at 1 Mbit/s.  Fallback with the same wiring: take can0 out of
+# KUAVO_CAN_FD_IFACES and set can.buses[0].fd false with control.leg_hz 200.
+#
 # Environment:
-#   KUAVO_CAN_IFACES   space-separated interfaces (default: "can0 can1")
-#   KUAVO_CAN_BITRATE  bitrate in bit/s (default: 1000000)
-#   KUAVO_CAN_TXQLEN   txqueuelen, small on purpose to bound TX latency (default: 32)
+#   KUAVO_CAN_IFACES     space-separated interfaces (default: "can0 can1")
+#   KUAVO_CAN_FD_IFACES  subset brought up as CAN FD (default: "can0"; "" for none)
+#   KUAVO_CAN_BITRATE    arbitration bitrate in bit/s (default: 1000000)
+#   KUAVO_CAN_DBITRATE   FD data-phase bitrate in bit/s (default: 5000000)
+#   KUAVO_CAN_TXQLEN     txqueuelen, small on purpose to bound TX latency (default: 32)
 set -u
 IFACES="${KUAVO_CAN_IFACES:-can0 can1}"
+FD_IFACES="${KUAVO_CAN_FD_IFACES-can0}"
 BITRATE="${KUAVO_CAN_BITRATE:-1000000}"
+DBITRATE="${KUAVO_CAN_DBITRATE:-5000000}"
 TXQLEN="${KUAVO_CAN_TXQLEN:-32}"
 rc=0
+is_fd() { for f in $FD_IFACES; do [ "$f" = "$1" ] && return 0; done; return 1; }
 for ifc in $IFACES; do
     if ! ip link show "$ifc" > /dev/null 2>&1; then
         echo "can-interfaces: $ifc does not exist (overlay not loaded or HAT not detected)" >&2
@@ -19,11 +29,18 @@ for ifc in $IFACES; do
     fi
     ip link set "$ifc" down
     # restart-ms: the kernel recovers from bus-off by itself; the application
-    # still disables the affected leg and waits for an operator re-enable.
+    # still disables both legs and waits for an operator re-enable.
     # berr-reporting: error frames reach the application's CAN_RAW_ERR_FILTER.
-    ip link set "$ifc" type can bitrate "$BITRATE" restart-ms 100 berr-reporting on || rc=1
+    if is_fd "$ifc"; then
+        ip link set "$ifc" type can bitrate "$BITRATE" dbitrate "$DBITRATE" fd on \
+            restart-ms 100 berr-reporting on || rc=1
+        mode="CAN FD $BITRATE/$DBITRATE bit/s"
+    else
+        ip link set "$ifc" type can bitrate "$BITRATE" restart-ms 100 berr-reporting on || rc=1
+        mode="classic $BITRATE bit/s"
+    fi
     ip link set "$ifc" txqueuelen "$TXQLEN" || rc=1
     ip link set up "$ifc" || rc=1
-    echo "can-interfaces: $ifc up at $BITRATE bit/s, txqueuelen $TXQLEN"
+    echo "can-interfaces: $ifc up, $mode, txqueuelen $TXQLEN"
 done
 exit $rc

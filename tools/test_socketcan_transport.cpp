@@ -1,6 +1,8 @@
 /**
  * @file test_socketcan_transport.cpp
- * @brief Hardware-free check of SocketCanTransport on a virtual CAN interface.
+ * @brief Hardware-free check of SocketCanTransport on virtual CAN interfaces:
+ *        classic sections on the IMU bus (argv[2], default can1, MTU 16) and
+ *        CAN FD sections on the motor bus (argv[1], default can0, MTU 72).
  *
  *   sudo modprobe vcan && sudo ip link add can0 type vcan && sudo ip link set up can0
  *   ./test_socketcan_transport [can0]    (vcan named like the HAT channel)
@@ -67,9 +69,22 @@ static CanMsg mk(uint32_t id, uint8_t b0) {
     return m;
 }
 
+static int ifaceMtu(const std::string &ifname) {
+    int fd = ::socket(PF_CAN, SOCK_RAW, CAN_RAW);
+    if (fd < 0) return -1;
+    struct ifreq ifr{};
+    std::strncpy(ifr.ifr_name, ifname.c_str(), IFNAMSIZ - 1);
+    int mtu = ioctl(fd, SIOCGIFMTU, &ifr) == 0 ? ifr.ifr_mtu : -1;
+    ::close(fd);
+    return mtu;
+}
+
 int main(int argc, char **argv) {
-    const std::string ifname = argc > 1 ? argv[1] : "can0";
-    printf("SocketCanTransport test on %s\n", ifname.c_str());
+    // argv[1]: the CAN FD motor bus (MTU 72), argv[2]: the classic IMU bus (MTU 16).
+    const std::string fdIf = argc > 1 ? argv[1] : "can0";
+    const std::string ifname = argc > 2 ? argv[2] : "can1";
+    printf("SocketCanTransport test: classic sections on %s (mtu %d), FD sections on %s (mtu %d)\n",
+           ifname.c_str(), ifaceMtu(ifname), fdIf.c_str(), ifaceMtu(fdIf));
 
     // Motor-side filter as CanBus 0 would configure it: replies of devices 1..6 and 0x7FF.
     std::vector<uint32_t> motorAccept = {0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x7FF};
@@ -200,6 +215,66 @@ int main(int argc, char **argv) {
 
     motor.close();
     sniffer.close();
+
+    printf("7. CAN FD mode on %s\n", fdIf.c_str());
+    if (ifaceMtu(fdIf) != CANFD_MTU) {
+        printf("     SKIP: %s has MTU %d, not %d (vcan-interfaces.service sets the FD motor bus to mtu 72)\n",
+               fdIf.c_str(), ifaceMtu(fdIf), CANFD_MTU);
+        g_failures++;
+    } else {
+        SocketCanTransport fdMotor(0, fdIf, motorAccept, true);
+        SocketCanTransport fdSniffer(9, fdIf, {}, true);
+        SocketCanTransport classicOnFd(8, fdIf, {}, false);
+        check(fdMotor.open() && fdMotor.isFd(), "FD motor transport opens on the FD bus");
+        check(fdSniffer.open(), "FD sniffer opens");
+        check(classicOnFd.open(), "a classic-mode transport also opens on the FD bus");
+        check(fdMotor.send(mk(0x05, 0x50)), "FD send of a command frame");
+        int n = waitRecv(fdSniffer, rx, 1, 200);
+        check(n == 1 && rx[0].id == 0x05 && rx[0].len == 8 && rx[0].data[7] == 0x57,
+              "FD sniffer receives the FD frame with an 8-byte payload");
+        check(waitRecv(classicOnFd, rx, 1, 100) == 0,
+              "a classic socket on the FD bus does not see FD frames (devices must follow the MTU)");
+        check(fdSniffer.send(mk(0x15, 0x60)), "FD send of a reply frame");
+        n = waitRecv(fdMotor, rx, 1, 200);
+        check(n == 1 && rx[0].id == 0x15 && rx[0].len == 8, "FD motor side receives the reply through its filter");
+        check(fdSniffer.send(mk(0x515, 0x70)), "FD send of a stray IMU id");
+        check(waitRecv(fdMotor, rx, 1, 100) == 0, "0x515 is blocked by the motor filter in FD mode too");
+        // 100 ticks of 20 command frames each (10 motors, two bursts), the far
+        // side draining between ticks as the devices do.
+        const int kFdBurst = 2000;
+        int sent = 0, got = 0;
+        auto drainFd = [&](int timeout_ms) {
+            int k;
+            while (got < kFdBurst && (k = waitRecv(fdSniffer, rx, 64, timeout_ms)) > 0) got += k;
+        };
+        for (int i = 0; i < kFdBurst; i++) {
+            int tries = 0;
+            CanMsg m = mk(0x01 + (i % 10), static_cast<uint8_t>(i));
+            while (!fdMotor.send(m) && tries++ < 1000) usleep(100);
+            if (tries <= 1000) sent++;
+            if ((i % 20) == 19) drainFd(5);
+        }
+        drainFd(500);
+        printf("     burst: sent %d, received %d, dropped %lu, long frames truncated %lu\n",
+               sent, got, fdSniffer.rxDropped(), fdSniffer.longFrames());
+        check(sent == kFdBurst, "2000 FD frames accepted by the kernel");
+        check(got == kFdBurst, "2000 FD frames received");
+        check(fdSniffer.longFrames() == 0, "no FD payload longer than 8 bytes seen");
+        fdMotor.close();
+        fdSniffer.close();
+        classicOnFd.close();
+    }
+
+    printf("8. FD mode refused on the classic bus %s\n", ifname.c_str());
+    if (ifaceMtu(ifname) == CANFD_MTU) {
+        printf("     SKIP: %s has MTU 72; the check needs a 16-byte MTU interface (ip link set %s mtu 16)\n",
+               ifname.c_str(), ifname.c_str());
+        g_failures++;
+    } else {
+        SocketCanTransport bad(5, ifname, {}, true);
+        check(!bad.open(), "opening an FD transport on a 16-byte MTU interface fails");
+    }
+
     printf("%s (%d failure%s)\n", g_failures == 0 ? "ALL PASSED" : "FAILED", g_failures, g_failures == 1 ? "" : "s");
     return g_failures == 0 ? 0 : 1;
 }

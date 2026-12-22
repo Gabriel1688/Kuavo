@@ -2,6 +2,7 @@
 
 #include "../src/subsystems/Imu.h"
 #include "../src/subsystems/Legged.h"
+#include "robot/ControlTick.h"
 #include "Constants.h"
 #include "common/Config.h"
 #include "ds/BooleanEvent.h"
@@ -69,6 +70,8 @@ private:
     XboxController m_controller{0};
     GenericHID m_joystick{0};
 
+    // One tick for both legs (config control.leg_hz): left steps first, then right.
+    ControlTick m_legTick{"legs", Config::instance().control().legPeriodNs()};
     Legged leftLeg{Config::instance().findLeg("left")->baseId};
     Legged rightLeg{Config::instance().findLeg("right")->baseId};
     Imu imu_subsystem;

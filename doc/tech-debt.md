@@ -129,6 +129,54 @@ Follow-ups under this decision:
 **Either way.** Run layer 2 of the validation project (`verify_rbdl`) on any new URDF before it is used by
 the controller; its tree-attachment check catches this class of error.
 
+### TD-004 400 Hz leg control on one CAN FD motor bus is unverified on hardware
+
+**Logged:** 2026-12-22  **Status:** software done 2026-12-22 in OpenSpec change `one-tick-leg-control-canfd` (one leg tick for both `Legged` objects, FD single motor bus, IMU alone on `can1`, hardware-free rehearsal in plan 7.5); bench items 1 to 3 stay open until the HAT arrives on the Pi
+(nothing is wrong today at 200 Hz on two classic buses; this records what the 400 Hz option assumes and has not measured)
+
+**The option.** Leg control at 400 Hz (2.5 ms tick) with all 10 motors on `can0` / SPI0 as CAN FD, 1 Mbit/s
+arbitration and 5 Mbit/s data phase, and the IMU alone on `can1` / SPI1 at classic 1 Mbit/s. Budget as
+estimated on 2026-12-22 (not measured): 20 frames per tick at about 48 to 55 µs each is 1.0 to 1.1 ms of
+wire, plus TX-ring refills and SPI handler rounds (0.15 to 0.3 ms) and motor turnaround (0.1 to 0.3 ms),
+so the last reply lands 1.3 to 1.7 ms into the tick and 0.8 to 1.2 ms of slack remains. Bus utilisation
+about 40 to 45 % on `can0`, 8 to 10 % on `can1`. The cost moves from the wire to SPI0: 8000 frames per
+second, more than three times the plan's 2400 frames per second design point, and in FD mode every receive
+object is about 76 bytes (64-byte payload slot plus header) instead of 22, so the 2 KiB object RAM holds
+about 26 objects in total and the classic-mode ring sizes in `doc/spi_dma_settings.md` (rx 32, tx 16) do
+not fit.
+
+**Bench items that must pass before the option is believed.** All need the HAT and the robot harness.
+
+1. Signal integrity at a 5 Mbit/s data phase with the HAT as the eleventh node. Ten motors on one harness at
+   5 Mbit/s is already proven (Damiao PC tool run, confirmed 2026-12-22); what remains is the HAT's stub and
+   transceiver: `ip -details -statistics link show can0` error counters stay at zero over a one-hour run with
+   the real stub lengths, and the motors' feedback arrives with the BRS flag set.
+2. Measured timing at 8000 frames per second on `can0`: last-reply latency per tick (send time in
+   `setMitControl` versus `rx_ns` of the tenth reply), p99 and max over an hour, against the 1.3 to 1.7 ms
+   estimate; and the SPI0 and GPIO interrupt rate on CPU 3 (`/proc/interrupts` deltas, `can-rx` and the
+   IRQ thread CPU share), against the 20 % of the tick estimated for SPI wire time.
+3. Transceiver rating of the Waveshare 2-CH CAN FD HAT Rev2.1 for the 5 Mbit/s data phase, from its
+   datasheet, when the board arrives. The motor half is resolved: the fitted Damiao motors have run at a
+   5 Mbit/s data phase (confirmed 2026-12-22); `can_br` is set per motor with Damiao's PC tool before the
+   first hardware run.
+
+**Software work the option implied, all implemented 2026-12-22 (kept as the record of what changed).**
+
+- `SocketCanTransport` is classic only (`can_frame`, no `CAN_RAW_FD_FRAMES`); FD needs the FD frame
+  struct, the socket option, the BRS flag on sent frames, and the link brought up with `fd on dbitrate
+  5000000`. `DamiaoSimulator` needs the same change, and `vcan` needs MTU 72 for the hardware-free path.
+- `ControlledSubsystemBase::Run` sleeps with `poll()` and a whole-millisecond timeout rounded up. At 5 ms
+  it settles into a steady cadence; at 2.5 ms the timeout alternates between 2 and 3 ms and the interval
+  wanders between about 2.3 and 3.0 ms, outside the SOP's 0.3 ms jitter spec. Replace with
+  `clock_nanosleep(TIMER_ABSTIME)` or a `timerfd` before any 400 Hz run, whatever the bus layout.
+- Thread layout, decided 2026-12-22: one scheduler tick (`ControlTick`, thread `legs`) calls the left then the
+  right `Legged` step every period; the two `Legged` objects, their staging blocks and the SHM v7 layout stay.
+  Rationale in the change's design.md (D1 to D3). Safety model (D10): a fault on the single motor bus disables
+  both legs explicitly, accepted 2026-12-22. Fallback (D13): same wiring, classic 1 Mbit/s, 200 Hz, two keys. `txqueuelen 32` from the plan is required, because a full qdisc makes
+  the transport's `write()` fail and that command is dropped, not delayed.
+- The CANBed probe (`tools/canbed_probe`, MCP2515) is classic only and cannot capture an FD bus; in
+  listen-only mode it stays silent, so it may remain on `can1` (IMU) but it is blind on `can0`.
+
 ## Resolved
 
 ### TD-003 srSimulator and the DynaCoRE build dependency (resolved 2026-12-21)

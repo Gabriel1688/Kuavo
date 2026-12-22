@@ -347,8 +347,8 @@ void DamiaoMotorTest::recordLatency(const std::string& cmd, uint64_t latency_us)
 }
 
 int DamiaoMotorTest::serverIdForMotor(uint16_t id) const {
-    const int maxCanDevice = Config::instance().motor().maxCanDevice;
-    return (id < maxCanDevice) ? 0 : 1;
+    const int busId = Config::instance().busForDevice(static_cast<int>(id));
+    return busId < 0 ? 0 : busId;
 }
 
 bool DamiaoMotorTest::isRemoteReal() const {

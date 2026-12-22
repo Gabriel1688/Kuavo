@@ -41,6 +41,18 @@ void Robot::robotInit() {
     // live on the CAN core (scheduling.irq_cpu) or they starve behind our RT threads.
     rt::checkIrqPlacement();
 
+    // Both legs are members of one ControlTick: one thread, left then right,
+    // one burst of commands per period on the shared motor bus. The tick also
+    // checks the motor bus once per period and faults both legs on bus-off.
+    leftLeg.attachTo(m_legTick);
+    rightLeg.attachTo(m_legTick);
+    m_legTick.setBusMonitor([] {
+        for (int busId : Config::instance().motorBuses()) {
+            if (CanBus::getInstance(busId).state() == CanBus::State::BUS_OFF) return true;
+        }
+        return false;
+    });
+
     // Attach to the producer's POSIX shared memory. The controller is managed
     // by the mercury-controller systemd service; poll until the SHM appears
     // instead of exiting immediately on startup.
@@ -144,8 +156,9 @@ Robot::~Robot() {
     // are destroyed.  CanBus instances are static singletons — their
     // static-destruction order relative to Robot is undefined, and their
     // receive threads reference subscribers owned by Legged.
-    CanBus::getInstance(0).close();
-    CanBus::getInstance(1).close();
+    for (int busId : Config::instance().motorBuses()) {
+        CanBus::getInstance(busId).close();
+    }
 }
 
 void Robot::autonomousInit() {
@@ -249,7 +262,7 @@ void Robot::robotPeriodic() {
     // CAN bus health: frame counters once per second (100 Hz loop) so the
     // transport can be watched in the log and in soak tests.
     if (m_cycle % 100 == 0) {
-        for (int bus = 0; bus < 2; bus++) {
+        for (int bus : Config::instance().motorBuses()) {
             auto &b = CanBus::getInstance(bus);
             SPDLOG_INFO("[can] bus{} {} tx={} rx={} txfail={} rxdrop={} errframes={} state={}",
                         bus, b.transportName(), b.txFrames(), b.rxFrames(), b.txFailures(),
@@ -404,8 +417,7 @@ void Robot::detachSharedMemory() {
     //    after this point).
     leftLeg.setEnable(false);
     rightLeg.setEnable(false);
-    leftLeg.stopThread();
-    rightLeg.stopThread();
+    m_legTick.stop();  // joins: no step runs after this line
 
     // 3. Clear subsystem SHM pointers (threads are stopped, no races).
     leftLeg.setShmPointers(nullptr, nullptr);
@@ -429,9 +441,9 @@ void Robot::attachSharedMemory() {
     // Set SHM pointers while threads are stopped (no races), then restart.
     leftLeg.setShmPointers(m_shm, &m_shm->motor_group_a_stage);
     rightLeg.setShmPointers(m_shm, &m_shm->motor_group_b_stage);
-
-    leftLeg.startThread();
-    rightLeg.startThread();
+    // D12: the controller publishes its own rate; a mismatch is a warning, not a refusal.
+    m_legTick.checkRate(m_shm->control_freq_hz, "controller");
+    m_legTick.start();
 
 }
 

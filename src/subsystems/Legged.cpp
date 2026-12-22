@@ -23,7 +23,10 @@ Legged::Legged(int baseId,
     : baseId(baseId), m_shm(shm), m_staging(staging) {
     // Compute joint index offset: left leg = 0, right leg = MOTORS_PER_GROUP
     m_groupOffset = (baseId == 1) ? 0 : mercury::MOTORS_PER_GROUP;
-    m_bus = &CanBus::getInstance(baseId == 1 ? 0 : 1);
+    {
+        const int busId = Config::instance().busForDevice(baseId);
+        m_bus = &CanBus::getInstance(busId < 0 ? 0 : busId);
+    }
 
     // Reset the pose estimate to the field's bottom-left corner with the turret
     // facing in the target's general direction. This is relatively close to the
@@ -194,11 +197,15 @@ void Legged::controllerPeriodic() {
             m_motorResponsive[i] = responsive;
         }
 
-        // Embed controller timing into staging data (lock-free, no MQTT)
+        // Embed timing into staging data (lock-free, no MQTT): this leg's own
+        // step duration, and the interval between tick starts (the tick's wake
+        // time when driven by a ControlTick, our own start otherwise).
         uint64_t cp_end = mercury::get_monotonic_ns();
         stageData.controller_duration_us = static_cast<uint32_t>((cp_end - cp_start) / 1000ULL);
-        stageData.controller_interval_us = (m_lastControllerStartNs != 0)
-            ? static_cast<uint32_t>((cp_start - m_lastControllerStartNs) / 1000ULL) : 0;
+        const uint64_t tick_now  = tickStartNs() != 0 ? tickStartNs() : cp_start;
+        const uint64_t tick_prev = tickStartNs() != 0 ? prevTickStartNs() : m_lastControllerStartNs;
+        stageData.controller_interval_us = (tick_prev != 0 && tick_now >= tick_prev)
+            ? static_cast<uint32_t>((tick_now - tick_prev) / 1000ULL) : 0;
         m_lastControllerStartNs = cp_start;
 
         // 4.9: Publish to staging buffer with current timestamp
@@ -250,6 +257,12 @@ void Legged::updateState(TCallback &callback) {
 
     std::shared_ptr<MESSAGE> msgPtr = std::make_shared<MESSAGE>(msg);
     message(msgPtr, callback);
+}
+
+void Legged::onMotorBusFault() {
+    // The ControlTick checked the shared motor bus once for this tick (design D10):
+    // disable this leg once; recovery is an operator re-enable, as for every fault.
+    disableAllMotorsOnce(CAN_BUS_OFF);
 }
 
 void Legged::robotPeriodic() {

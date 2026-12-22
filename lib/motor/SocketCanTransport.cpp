@@ -15,8 +15,8 @@
 #include <time.h>
 #include <unistd.h>
 
-SocketCanTransport::SocketCanTransport(int busId, std::string ifname, std::vector<uint32_t> acceptIds)
-    : m_busId(busId), m_ifname(std::move(ifname)), m_acceptIds(std::move(acceptIds)) {}
+SocketCanTransport::SocketCanTransport(int busId, std::string ifname, std::vector<uint32_t> acceptIds, bool fd)
+    : m_busId(busId), m_ifname(std::move(ifname)), m_acceptIds(std::move(acceptIds)), m_fd_mode(fd) {}
 
 bool SocketCanTransport::open() {
     if (m_fd >= 0) {
@@ -37,6 +37,26 @@ bool SocketCanTransport::open() {
         return false;
     }
     const int ifindex = ifr.ifr_ifindex;
+
+    if (m_fd_mode) {
+        // CAN FD needs the FD MTU on the link (ip link ... fd on, or mtu 72 on a vcan).
+        struct ifreq mtu{};
+        std::strncpy(mtu.ifr_name, m_ifname.c_str(), IFNAMSIZ - 1);
+        if (ioctl(fd, SIOCGIFMTU, &mtu) < 0 || mtu.ifr_mtu != CANFD_MTU) {
+            SPDLOG_ERROR("CanBus[{}]: interface '{}' has MTU {} but CAN FD is configured (expected {}). "
+                         "Bring it up with: ip link set {} type can bitrate 1000000 dbitrate 5000000 fd on "
+                         "(or ip link set {} mtu 72 on a vcan)",
+                         m_busId, m_ifname, mtu.ifr_mtu, CANFD_MTU, m_ifname, m_ifname);
+            ::close(fd);
+            return false;
+        }
+        int on_fd = 1;
+        if (setsockopt(fd, SOL_CAN_RAW, CAN_RAW_FD_FRAMES, &on_fd, sizeof(on_fd)) < 0) {
+            SPDLOG_ERROR("CanBus[{}] {}: CAN_RAW_FD_FRAMES failed: {}", m_busId, m_ifname, strerror(errno));
+            ::close(fd);
+            return false;
+        }
+    }
 
     if (ioctl(fd, SIOCGIFFLAGS, &ifr) == 0 && !(ifr.ifr_flags & IFF_UP)) {
         SPDLOG_ERROR("CanBus[{}]: interface '{}' is down. Bring it up with: "
@@ -102,8 +122,8 @@ bool SocketCanTransport::open() {
 
     fcntl(fd, F_SETFL, O_NONBLOCK);
     m_fd = fd;
-    SPDLOG_INFO("CanBus[{}] transport {} open (ifindex {}, {} accepted IDs, error frames on, rcvbuf {} KiB)",
-                m_busId, m_ifname, ifindex, m_acceptIds.size(), rcvbuf / 1024);
+    SPDLOG_INFO("CanBus[{}] transport {} open ({}, ifindex {}, {} accepted IDs, error frames on, rcvbuf {} KiB)",
+                m_busId, m_ifname, m_fd_mode ? "CAN FD, BRS" : "classic CAN", ifindex, m_acceptIds.size(), rcvbuf / 1024);
     return true;
 }
 
@@ -118,13 +138,17 @@ bool SocketCanTransport::send(const CanMsg &msg) {
     if (m_fd < 0) {
         return false;
     }
-    struct can_frame frame{};
+    // One buffer for both modes: a canfd_frame starts with the same header as a
+    // can_frame, so the classic path writes the first CAN_MTU bytes of it.
+    struct canfd_frame frame{};
     frame.can_id = msg.id & CAN_SFF_MASK;
     frame.len = msg.len > 8 ? 8 : msg.len;
     std::memcpy(frame.data, msg.data, frame.len);
+    if (m_fd_mode) frame.flags = CANFD_BRS;  // data phase at the fast bitrate
 
-    const ssize_t n = ::write(m_fd, &frame, sizeof(frame));
-    if (n != static_cast<ssize_t>(sizeof(frame))) {
+    const size_t wire = m_fd_mode ? CANFD_MTU : CAN_MTU;
+    const ssize_t n = ::write(m_fd, &frame, wire);
+    if (n != static_cast<ssize_t>(wire)) {
         // ENOBUFS: txqueuelen full (bus stalled or overloaded); never block the control thread.
         if ((m_sendErrors++ % 1000) == 0) {
             SPDLOG_ERROR("CanBus[{}] {}: write failed ({} so far): {}", m_busId, m_ifname,
@@ -147,7 +171,7 @@ int SocketCanTransport::recv(CanMsg *out, int max) {
 
     int n = 0;
     while (n < max) {
-        struct can_frame frame{};
+        struct canfd_frame frame{};  // room for both; the read length tells which arrived
         struct iovec iov{};
         iov.iov_base = &frame;
         iov.iov_len = sizeof(frame);
@@ -169,8 +193,11 @@ int SocketCanTransport::recv(CanMsg *out, int max) {
             SPDLOG_ERROR("CanBus[{}] {}: recvmsg failed: {}", m_busId, m_ifname, strerror(errno));
             return n > 0 ? n : -1;
         }
-        if (len < static_cast<ssize_t>(sizeof(struct can_frame))) {
-            continue;  // not a classic frame (would be CAN FD if enabled); ignore
+        if (len != CAN_MTU && len != CANFD_MTU) {
+            continue;  // neither a classic nor an FD frame; ignore
+        }
+        if (len == CANFD_MTU && frame.len > 8) {
+            m_longFrames.fetch_add(1, std::memory_order_relaxed);  // payload truncated to 8 below
         }
 
         CanMsg &m = out[n++];

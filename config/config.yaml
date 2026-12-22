@@ -30,10 +30,20 @@ udp:
     left: 127.0.0.1           # hardware: 192.168.4.101
     right: 127.0.0.1          # hardware: 192.168.4.103
 
+# --- Control ---
+# Leg control tick: one real-time thread ("legs") steps the left leg, then the
+# right leg, once per tick. 400 Hz is the FD single-bus budget (TD-004); the
+# accepted range is 100..1000. Fallback with the same wiring: leg_hz 200 and
+# can.buses[0].fd false (classic 1 Mbit/s, about 50 % bus load).
+control:
+  leg_hz: 400
 # --- CAN transport ---
-# How the two motor buses reach the motors.  "socketcan" talks to can0/can1,
+# How the motors and the IMU reach the HAT.  "socketcan" talks to can0/can1,
 # which are the Waveshare 2-CH CAN FD HAT channels on the robot and vcan
 # devices of the same names on a hardware-free box (vcan-interfaces.service).
+# Bus 0 (SPI0) carries all 10 motors as CAN FD: 1 Mbit/s arbitration,
+# 5 Mbit/s data phase, 8-byte payloads. Bus 1 (SPI1) carries the IMU alone,
+# classic 1 Mbit/s. A leg picks its bus by motor.legs[].server_id.
 # "udp" is the EByte E810 DTU bridge configured in the udp: block above, kept
 # until plan phase 6; set it here locally if you still use the bridge.
 # A bus may carry its own transport: key to override the global one during migration.
@@ -41,21 +51,22 @@ can:
   transport: socketcan
   rx_filter: true
   buses:
-    - id: 0                   # left leg, HAT CAN_0 (SPI0)
+    - id: 0                   # all motors, HAT CAN_0 (SPI0), CAN FD
       interface: can0
-    - id: 1                   # right leg, HAT CAN_1 (SPI1)
+      fd: true
+    - id: 1                   # IMU only, HAT CAN_1 (SPI1), classic
       interface: can1
 
 # --- IMU Interface ---
 # LPMS-IG1 sequential CAN output as captured from the device (test/LPMS_IG2.csv):
 # 3 frames per cycle at 250 Hz, angular velocity then linear acceleration:
 # 0x515 gyro X/Y, 0x516 gyro Z / acc X, 0x517 acc Y/Z (two float32 per frame).
-# transport socketcan = can0 shared with the left leg (HAT channel on the
-# robot, vcan on a hardware-free box); udp = E810 bridge delivering to
-# local_port, kept until plan phase 6.
+# transport socketcan = can1, the IMU's own HAT channel (vcan on a
+# hardware-free box); udp = E810 bridge delivering to local_port, kept until
+# plan phase 6.
 imu:
   transport: socketcan        # socketcan or udp
-  interface: can0             # shared with the left leg (SPI0 has DMA)
+  interface: can1             # IMU alone on HAT CAN_1 (SPI1), classic 1 Mbit/s
   server_ip: 127.0.0.1
   local_port: 8890            # UDP: the bridge sends IMU frames here
   value_mode: float           # float or int
@@ -66,7 +77,6 @@ imu:
 # --- Motor ---
 motor:
   observer_ip: 127.0.0.1      # m_observer.wantedIP
-  max_can_device: 6            # device_id < 6 -> server 0 (left), >= 6 -> server 1 (right)
   motors_per_leg: 5
   types:
     DM8009:
@@ -90,7 +100,7 @@ motor:
       base_id: 6
       device_ids: [ 6, 7, 8, 9, 10 ]
       motor_type: DM8009
-      server_id: 1
+      server_id: 0              # same FD bus as the left leg (can0)
 
 # --- Logger settings ---
 logger:
@@ -115,7 +125,7 @@ driver_station:
 # is created (rt::applyThreadConfig). Core map for the Pi 4:
 #   CPU 0  housekeeping: main loop, MQTT, DriverStation, network IRQs
 #   CPU 1  mercury_controller alone (pinned by its service, isolcpus=1)
-#   CPU 2  left leg, right leg (90) above the Composer (85)
+#   CPU 2  legs tick (90): left then right leg, one thread
 #   CPU 3  CAN appliance: mcp251xfd/SPI IRQ threads (89, can-rt-tune.service),
 #          can-rx-0/1 (88), ksoftirqd/3 (87), imu-reader (80)
 # Rule on a shared core: the producer sits above its consumer.
@@ -126,8 +136,7 @@ scheduling:
   irq_cpu: 3                  # startup check warns if mcp251xfd/SPI IRQs are elsewhere
   threads:
     main:        { policy: fifo,  priority: 75, cpu: 0 }
-    left:        { policy: fifo,  priority: 90, cpu: 2 }
-    right:       { policy: fifo,  priority: 90, cpu: 2 }
+    legs:        { policy: fifo,  priority: 90, cpu: 2 }
     can-rx-0:    { policy: fifo,  priority: 88, cpu: 3 }
     can-rx-1:    { policy: fifo,  priority: 88, cpu: 3 }
     imu-reader:  { policy: fifo,  priority: 80, cpu: 3 }

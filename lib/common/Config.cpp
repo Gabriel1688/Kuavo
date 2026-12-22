@@ -1,4 +1,5 @@
 #include "Config.h"
+#include <algorithm>
 
 #include <yaml-cpp/yaml.h>
 
@@ -104,6 +105,8 @@ void Config::load(const std::string &yamlPath) {
                     bus.interface = node["interface"].as<std::string>();
                 if (node["transport"])
                     bus.transport = node["transport"].as<std::string>();
+                if (node["fd"])
+                    bus.fd = node["fd"].as<bool>();
                 m_can.buses.push_back(bus);
             }
         }
@@ -134,8 +137,6 @@ void Config::load(const std::string &yamlPath) {
         auto mo = root["motor"];
         if (mo["observer_ip"])
             m_motor.observerIp = mo["observer_ip"].as<std::string>();
-        if (mo["max_can_device"])
-            m_motor.maxCanDevice = mo["max_can_device"].as<int>();
         if (mo["motors_per_leg"])
             m_motor.motorsPerLeg = mo["motors_per_leg"].as<int>();
 
@@ -189,6 +190,18 @@ void Config::load(const std::string &yamlPath) {
             }
             if (logger["rotation"])
                 m_logger.rotation = logger["rotation"].as<int>();
+        }
+    }
+
+    // ---- Control ---------------------------------------------------------------
+    if (root["control"]) {
+        auto ctl = root["control"];
+        if (ctl["leg_hz"]) {
+            m_control.legHz = ctl["leg_hz"].as<int>();
+            if (m_control.legHz < 100 || m_control.legHz > 1000) {
+                throw std::runtime_error("Config: control.leg_hz = " + std::to_string(m_control.legHz) +
+                                         " is outside the accepted range 100..1000");
+            }
         }
     }
 
@@ -253,6 +266,40 @@ const Config::Leg *Config::findLeg(const std::string &name) const {
     for (auto &l : m_motor.legs) {
         if (l.name == name)
             return &l;
+    }
+    return nullptr;
+}
+
+int Config::busForDevice(int deviceId) const {
+    for (const auto &leg : m_motor.legs) {
+        for (int d : leg.deviceIds) {
+            if (d == deviceId) return leg.serverId;
+        }
+    }
+    return -1;
+}
+
+std::vector<int> Config::devicesOnBus(int busId) const {
+    std::vector<int> out;
+    for (const auto &leg : m_motor.legs) {
+        if (leg.serverId != busId) continue;
+        out.insert(out.end(), leg.deviceIds.begin(), leg.deviceIds.end());
+    }
+    return out;
+}
+
+std::vector<int> Config::motorBuses() const {
+    std::vector<int> out;
+    for (const auto &leg : m_motor.legs) {
+        if (std::find(out.begin(), out.end(), leg.serverId) == out.end()) out.push_back(leg.serverId);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+const Config::CanBusCfg *Config::findBus(int busId) const {
+    for (const auto &bus : m_can.buses) {
+        if (bus.id == busId) return &bus;
     }
     return nullptr;
 }

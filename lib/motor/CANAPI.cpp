@@ -1,5 +1,6 @@
 #include "CANAPI.h"
 #include "CanBus.h"
+#include "spdlog/spdlog.h"
 #include "SocketCanTransport.h"
 #include "UdpCanTransport.h"
 #include "common/Config.h"
@@ -73,6 +74,15 @@ std::mutex canHandlesMutex;
 
 //static UnlimitedHandleResource<HAL_CANHandle, CANStorage, HAL_HandleEnum::CAN>*  canHandles;
 
+// The CanBus a device's frames go to: the bus its leg names as server_id.
+static CanBus &busFor(int deviceId) {
+    int busId = Config::instance().busForDevice(deviceId);
+    if (busId < 0) {
+        SPDLOG_ERROR("CAN device {} is not listed by any leg in config motor.legs; using bus 0", deviceId);
+        busId = 0;
+    }
+    return CanBus::getInstance(busId);
+}
 namespace hal {
 namespace init {
 // Build the transport for one bus from config/config.yaml: "udp" (E810 bridge)
@@ -90,7 +100,6 @@ static std::unique_ptr<CanTransport> makeTransport(int busId) {
         const auto &udp = Config::instance().udp();
         const int localPort = udp.baseLocalPort + busId * 2;
         const int remotePort = udp.baseRemotePort + busId * 2;
-        // Bus 0 carries the devices below motor.max_can_device (left leg), bus 1 the rest.
         const std::string &remoteIp = (busId == 0) ? udp.clientIpLeft : udp.clientIpRight;
         return std::make_unique<UdpCanTransport>(busId, udp.serverIp, static_cast<uint16_t>(localPort),
                                                  remoteIp, static_cast<uint16_t>(remotePort));
@@ -104,17 +113,18 @@ static std::unique_ptr<CanTransport> makeTransport(int busId) {
         }
         // Receive only this bus's motor replies (device ID + 0x10) and 0x7FF parameter
         // responses, so a bus shared with the IMU never queues IMU frames here.
+        // Receive only the replies (device id + 0x10) of the motors routed to this
+        // bus by their leg's server_id, plus 0x7FF parameter responses.
         std::vector<uint32_t> accept;
         if (can.rxFilter) {
-            const int maxDev = Config::instance().motor().maxCanDevice;
-            const int lo = (busId == 0) ? 1 : maxDev;
-            const int hi = (busId == 0) ? maxDev - 1 : CanBus::MAX_DEVICE_ID;
-            for (int d = lo; d <= hi; d++) {
+            for (int d : Config::instance().devicesOnBus(busId)) {
                 accept.push_back(static_cast<uint32_t>(d) + 0x10);
             }
             accept.push_back(0x7FF);
         }
-        return std::make_unique<SocketCanTransport>(busId, iface, accept);
+        const auto *busCfg = Config::instance().findBus(busId);
+        const bool fd = busCfg && busCfg->fd;
+        return std::make_unique<SocketCanTransport>(busId, iface, accept, fd);
     }
     throw std::runtime_error("CAN bus " + std::to_string(busId) + ": unknown transport '" + transport +
                              "' (expected udp or socketcan)");
@@ -198,11 +208,7 @@ void HAL_WriteCANPacket(HAL_CANHandle handle, const uint8_t *data, int32_t lengt
     auto id = CreateCANId(can.get(), apiId, handle);
     std::scoped_lock lock(can->periodicSendsMutex);
     can->periodicSends[apiId] = -1;
-    if (can->deviceId < Config::instance().motor().maxCanDevice) {
-        CanBus::getInstance(0).sendMsg(id, data, length, reply, status);
-    } else {
-        CanBus::getInstance(1).sendMsg(id, data, length, reply, status);
-    }
+    busFor(can->deviceId).sendMsg(id, data, length, reply, status);
     //TODO:: only wait for which reply. wpi::waitForObject(can->replyEvent.getHandle());
 }
 
@@ -218,11 +224,7 @@ void HAL_WriteCANPacketRepeating(HAL_CANHandle handle, const uint8_t *data,
     auto id = CreateCANId(can.get(), apiId, handle);
 
     std::scoped_lock lock(can->periodicSendsMutex);
-    if (can->deviceId < Config::instance().motor().maxCanDevice) {
-        CanBus::getInstance(0).sendMsg(id, data, length, reply, status);
-    } else {
-        CanBus::getInstance(1).sendMsg(id, data, length, reply, status);
-    }
+    busFor(can->deviceId).sendMsg(id, data, length, reply, status);
     can->periodicSends[apiId] = repeatMs;
 }
 
@@ -237,11 +239,7 @@ void HAL_StopCANPacketRepeating(HAL_CANHandle handle, int32_t apiId, int32_t *st
     auto id = CreateCANId(can.get(), apiId, handle);
 
     std::scoped_lock lock(can->periodicSendsMutex);
-    if (can->deviceId < Config::instance().motor().maxCanDevice) {
-        CanBus::getInstance(0).sendMsg(id, nullptr, HAL_CAN_SEND_PERIOD_STOP_REPEATING, reply, status);
-    } else {
-        CanBus::getInstance(1).sendMsg(id, nullptr, HAL_CAN_SEND_PERIOD_STOP_REPEATING, reply, status);
-    }
+    busFor(can->deviceId).sendMsg(id, nullptr, HAL_CAN_SEND_PERIOD_STOP_REPEATING, reply, status);
 
     can->periodicSends[apiId] = -1;
 }
@@ -261,11 +259,7 @@ void HAL_ReadCANPacketNew(HAL_CANHandle handle, int32_t apiId, uint8_t *data,
     uint32_t ts = 0;
     //Note:: need to work in the async mode rather than sync mode.
     //How to store the incoming data to receives?
-    if (can->deviceId < Config::instance().motor().maxCanDevice) {
-        CanBus::getInstance(0).sendMsg(messageId, nullptr, HAL_CAN_SEND_PERIOD_STOP_REPEATING, reply, status);
-    } else {
-        CanBus::getInstance(1).sendMsg(messageId, nullptr, HAL_CAN_SEND_PERIOD_STOP_REPEATING, reply, status);
-    }
+    busFor(can->deviceId).sendMsg(messageId, nullptr, HAL_CAN_SEND_PERIOD_STOP_REPEATING, reply, status);
     wpi::waitForObject(can->replyEvent.getHandle());
 
     if (*status == 0) {

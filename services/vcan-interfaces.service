@@ -3,7 +3,10 @@ Description=Virtual CAN buses for hardware-free Kuavo runs (vcan devices named c
 Documentation=file:///home/gabriel/work/Kuavo/doc/refactor/CAN-over-SPI/plan.md
 # The vcan devices carry the hardware interface names so the committed
 # config/config.yaml, the CAN filters and every candump/canbusload command are
-# identical to the robot.  Two guards keep them off a machine with the HAT:
+# identical to the robot.  can0 is the FD motor bus (MTU 72, as "fd on" gives
+# the HAT channel); can1 is the classic IMU bus (MTU 16, so an FD frame is
+# refused there exactly as on hardware).  Two guards keep them off a machine
+# with the HAT:
 #  - the condition skips this unit once the mcp251xfd driver has bound a
 #    controller (the real can0/can1 exist, or are about to);
 #  - the conflict stops it ever running beside can-interfaces.service, which
@@ -15,10 +18,12 @@ Before=damiao-simulator-left.service damiao-simulator-right.service imu-simulato
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# Override with a drop-in to pick other names, e.g. for a HAT loopback bench.
+# Override with a drop-in to pick other names or another FD set, e.g. for a
+# HAT loopback bench or the classic fallback (KUAVO_VCAN_FD_IFACES=).
 Environment="KUAVO_VCAN_IFACES=can0 can1"
+Environment="KUAVO_VCAN_FD_IFACES=can0"
 ExecStart=/sbin/modprobe vcan
-ExecStart=/bin/sh -c 'for i in $KUAVO_VCAN_IFACES; do ip link add $i type vcan 2>/dev/null || true; ip link set up $i; done'
+ExecStart=/bin/sh -c 'for i in $KUAVO_VCAN_IFACES; do ip link add $i type vcan 2>/dev/null || true; ip link set $i down; mtu=16; for f in $KUAVO_VCAN_FD_IFACES; do [ "$f" = "$i" ] && mtu=72; done; ip link set $i mtu $mtu; ip link set up $i; done'
 ExecStop=/bin/sh -c 'for i in $KUAVO_VCAN_IFACES; do ip link del $i 2>/dev/null || true; done'
 
 [Install]

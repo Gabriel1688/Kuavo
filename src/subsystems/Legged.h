@@ -198,6 +198,8 @@ public:
     void teleopPeriodic() override;
 
     void controllerPeriodic() override;
+    /** ControlTick found the motor bus off: disable this leg once (operator re-enables). */
+    void onMotorBusFault() override;
 
     void onMessage(std::shared_ptr<MESSAGE> message, TCallback callback) override;
 
@@ -255,7 +257,7 @@ private:
     int m_groupOffset = 0;  // Joint index offset: 0 for left, MOTORS_PER_GROUP for right
     std::chrono::steady_clock::time_point m_lastCheckTime{};
     std::vector<bool> m_motorResponsive;
-    class CanBus* m_bus = nullptr;  // the bus this leg's motors live on (0 = left, 1 = right)
+    class CanBus* m_bus = nullptr;  // the bus this leg's motors live on (config motor.legs[].server_id)
     uint64_t m_paramQueryCycle = 0;  // Round-robin counter for parameter queries
 
     // Cross-process shared memory pointers (owned by Robot, not by Legged).

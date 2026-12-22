@@ -2,6 +2,8 @@
 #pragma once
 
 #include "SubsystemBase.h"
+#include "ControlTick.h"
+#include "common/Config.h"
 #include "common/FdEvent.h"
 #include "common/ThreadPolicy.h"
 #include "message.h"
@@ -30,7 +32,7 @@
  * @tparam Outputs the number of local outputs in the output vector
  */
 template<int States, int Inputs, int Outputs>
-class ControlledSubsystemBase : public SubsystemBase {
+class ControlledSubsystemBase : public SubsystemBase, public ControlTickMember {
 public:
     /**
      * Constructs a ControlledSubsystemBase.
@@ -48,23 +50,15 @@ public:
      * Returns the human-readable name of this subsystem.
      * Used for thread naming and logging.
      */
-    virtual std::string getName() const { return "subsystem"; }
+    std::string getName() const override { return "subsystem"; }
 
-    ControlledSubsystemBase() {
-        m_entryThreadRunning = true;
-
-        // Real-time thread, 256 KiB stack. Policy, priority and CPU are applied
-        // in setThreadName() once the derived class can report its name, from
-        // the scheduling: block of config.yaml (fallback SCHED_FIFO 90).
-        pthread_attr_t attr;
-        pthread_attr_init(&attr);
-        pthread_attr_setstacksize(&attr, 256 * 1024);
-        if (pthread_create(&thread_id, &attr, EntryOfThread, this) != 0) {
-            m_entryThreadRunning = false;
-            SPDLOG_ERROR("failed start thread.");
-        }
-        pthread_attr_destroy(&attr);
-    }
+    /**
+     * No thread is created here. A subsystem runs either as a member of a
+     * ControlTick (attachTo(), the robot's legs) or on its own thread started
+     * with startThread(); both pace on the absolute CLOCK_MONOTONIC timeline
+     * with the period of config control.leg_hz.
+     */
+    ControlledSubsystemBase() = default;
 
     /**
      * Names the RT thread after getName() and applies its scheduling entry
@@ -111,7 +105,22 @@ public:
      * Restarts the RT thread after a stopThread() call.
      * No-op if the thread is already running.
      */
+    /**
+     * Join a ControlTick: the tick calls tickDrainMessages() and tickStep()
+     * every period, in the order members were added; no thread of our own.
+     */
+    void attachTo(ControlTick &tick) {
+        stopThread();
+        m_tick = &tick;
+        tick.add(*this);
+    }
+    bool attached() const { return m_tick != nullptr; }
+
     void startThread() {
+        if (m_tick) {
+            SPDLOG_WARN("{}: startThread ignored, subsystem is a member of ControlTick", getName());
+            return;
+        }
         if (m_entryThreadRunning.load(std::memory_order_acquire))
             return;  // already running
         m_entryThreadRunning.store(true, std::memory_order_release);
@@ -175,6 +184,33 @@ public:
         m_pauseRequested.store(false, std::memory_order_release);
     }
 
+    // ---- ControlTickMember ----
+    void tickDrainMessages() override {
+        auto f = send_queue_.pop();
+        while (f) {
+            (*f)();
+            f = send_queue_.pop();
+        }
+    }
+    bool tickStep(uint64_t tickStartNs) override {
+        if (!m_ready.load(std::memory_order_acquire)) return false;
+        m_inControllerPeriodic.store(true, std::memory_order_release);
+        if (m_pauseRequested.load(std::memory_order_acquire)) {
+            m_inControllerPeriodic.store(false, std::memory_order_release);
+            return false;
+        }
+        m_prevTickStartNs = m_tickStartNs;
+        m_tickStartNs = tickStartNs;
+        controllerPeriodic();
+        m_inControllerPeriodic.store(false, std::memory_order_release);
+        return true;
+    }
+    void onMotorBusFault() override {}
+    /** Wake time of the tick that is running (or last ran) this subsystem's step. */
+    uint64_t tickStartNs() const { return m_tickStartNs; }
+    /** Wake time of the previous tick, 0 before the second tick. */
+    uint64_t prevTickStartNs() const { return m_prevTickStartNs; }
+
 protected:
     /**
      * Marks the subsystem as ready for periodic execution.  Must be called
@@ -237,78 +273,32 @@ private:
         return static_cast<uint64_t>(ts.tv_sec) * 1'000'000'000ULL + ts.tv_nsec;
     }
 
+    /**
+     * Standalone loop (subsystem not attached to a ControlTick): the same
+     * absolute-clock pacing as the tick, one member.
+     */
     void Run() {
-        struct pollfd item;
-        item.fd = send_queue_.getFd();
-        item.events = POLLIN;
-        item.revents = 0;
-
-        std::vector<pollfd> poll_items;
-        poll_items.push_back(item);
-
-        // Use a high-resolution timer for 5ms (200Hz) periodic execution
-        static constexpr uint64_t PERIOD_NS = 5'000'000ULL;  // 5ms = 200Hz
-        uint64_t next_wake_ns = monotonic_ns();
-
+        const uint64_t period_ns = Config::instance().control().legPeriodNs();
+        uint64_t next_wake_ns = monotonic_ns() + period_ns;
         while (m_entryThreadRunning) {
-            // Calculate time until next periodic tick
-            uint64_t now_ns = monotonic_ns();
-            int timeout_ms = 0;
-            if (next_wake_ns > now_ns) {
-                // Convert remaining nanoseconds to milliseconds (round up to
-                // avoid waking too early)
-                timeout_ms = static_cast<int>((next_wake_ns - now_ns + 999'999ULL) / 1'000'000ULL);
+            struct timespec deadline;
+            deadline.tv_sec = static_cast<time_t>(next_wake_ns / 1'000'000'000ULL);
+            deadline.tv_nsec = static_cast<long>(next_wake_ns % 1'000'000'000ULL);
+            int rc;
+            do {
+                rc = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, nullptr);
+            } while (rc == EINTR && m_entryThreadRunning);
+            if (!m_entryThreadRunning) break;
+            const uint64_t t0 = monotonic_ns();
+            tickDrainMessages();
+            // Always step so observation (feedback staging) continues while
+            // disabled; the subclass gates actuation on isEnabled().
+            tickStep(t0);
+            next_wake_ns += period_ns;
+            const uint64_t t1 = monotonic_ns();
+            if (t1 >= next_wake_ns || t0 >= next_wake_ns) {
+                next_wake_ns = t1 + period_ns;  // missed slot: skip it, never double-step
             }
-
-            int rc = poll(&poll_items[0], poll_items.size(), timeout_ms);
-            if (rc < 0 && errno != EINTR) {
-                SPDLOG_ERROR("ControlledSubsystemBase::Run poll error: {}", strerror(errno));
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                continue;
-            }
-
-            // Drain any pending messages from the queue
-            if (rc > 0) {
-                std::vector<pollfd>::const_iterator i;
-                for (i = poll_items.begin(); i != poll_items.end(); ++i) {
-                    if ((*i).revents != 0) {
-                        auto f = send_queue_.pop();
-                        while (f) {
-                            (*f)();
-                            f = send_queue_.pop();
-                        }
-                    }
-                }
-            }
-
-            // Execute controllerPeriodic() on schedule.
-            // Always run regardless of m_isEnabled so that observation
-            // (motor feedback staging) continues even while the subsystem
-            // is disabled.  The subclass gates actuation (MIT dispatch)
-            // internally using isEnabled().
-            // Guard on m_ready to prevent calling the pure virtual before
-            // the derived class constructor has finished.
-            now_ns = monotonic_ns();
-            if (now_ns >= next_wake_ns && m_ready.load(std::memory_order_acquire)) {
-                // Set m_inControllerPeriodic BEFORE checking m_pauseRequested
-                // so that pause() spinning on m_inControllerPeriodic will see
-                // "true" and wait for us, closing the race window where pause()
-                // could return while we are about to enter controllerPeriodic().
-                m_inControllerPeriodic.store(true, std::memory_order_release);
-                if (m_pauseRequested.load(std::memory_order_acquire)) {
-                    // Caller requested pause — do NOT run controllerPeriodic().
-                    m_inControllerPeriodic.store(false, std::memory_order_release);
-                } else {
-                    controllerPeriodic();
-                    m_inControllerPeriodic.store(false, std::memory_order_release);
-                    next_wake_ns += PERIOD_NS;
-                    // Catch up if we fell behind (avoid spiral)
-                    if (next_wake_ns < now_ns) {
-                        next_wake_ns = now_ns + PERIOD_NS;
-                    }
-                }
-            }
-
             pthread_testcancel();
         }
     }
@@ -319,6 +309,9 @@ private:
     std::atomic<bool> m_entryThreadRunning{false};
     std::atomic<bool> m_pauseRequested{false};
     std::atomic<bool> m_inControllerPeriodic{false};
-    pthread_t thread_id;
+    pthread_t thread_id{};
+    ControlTick *m_tick = nullptr;
+    uint64_t m_tickStartNs = 0;
+    uint64_t m_prevTickStartNs = 0;
     Fifo<std::function<void()>> send_queue_;
 };

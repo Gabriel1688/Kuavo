@@ -17,21 +17,15 @@ CAN::CAN(int deviceId, int deviceManufacturer, int deviceType) {
 }
 
 void CAN::registrateCallback(const int32_t deviceId, const client_observer_t<uint8_t> &observer) {
-    static std::atomic<bool> warned{false};
-    const int maxCanDevice = Config::instance().motor().maxCanDevice;
-
-    if (maxCanDevice != MAX_CAN_DEVICE && !warned.exchange(true)) {
-        SPDLOG_WARN("Configured max_can_device ({}) differs from compile-time default ({}). Using configured value.",
-                    maxCanDevice, MAX_CAN_DEVICE);
+    // The bus is the one the device's leg names as server_id (config motor.legs).
+    const int busId = Config::instance().busForDevice(deviceId);
+    if (busId < 0) {
+        SPDLOG_ERROR("CAN::registrateCallback: device {} is not listed by any leg in config motor.legs; "
+                     "no bus subscription", deviceId);
+        return;
     }
-
-    if (deviceId < maxCanDevice) {
-        CanBus::getInstance(0).subscribe(deviceId, observer);
-        CanBus::getInstance(0).bindDevice(deviceId);
-    } else {
-        CanBus::getInstance(1).subscribe(deviceId, observer);
-        CanBus::getInstance(1).bindDevice(deviceId);
-    }
+    CanBus::getInstance(busId).subscribe(deviceId, observer);
+    CanBus::getInstance(busId).bindDevice(deviceId);
 }
 
 void CAN::writePacket(const uint8_t *data, int length, int apiId, bool reply) {

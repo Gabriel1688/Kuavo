@@ -16,6 +16,7 @@ The robot's whole-body controller is `dracobip_service` from the `IJRR_WBLC_Drac
   ```
 
   DracoBip compiles against `Kuavo/include/mercury_shm.h` (layout v7); the header is the contract and lives here.
+- **Motors at the CAN FD data rate.** All 10 motors share `can0` as CAN FD (1 Mbit/s arbitration, 5 Mbit/s data phase). Before the first hardware run set each motor's `can_br` register to that rate with Damiao's PC tool over USB-CAN; the robot never writes it. Fallback with the same wiring: `can.buses[0].fd: false` and `control.leg_hz: 200` in `config/config.yaml`, and `KUAVO_CAN_FD_IFACES=` (empty) for `can-interfaces.service`.
 - **Kuavo needs nothing from DracoBip.** Kuavo's own build fetches its dependencies (spdlog, Eigen, nlohmann json, libwebsockets, yaml-cpp) at configure time and has no simulator; it builds on a machine with no DynaCoRE install.
 - **One producer only.** If the robot still has the retired Mercury producer installed, remove it before the next step, otherwise two processes fight over the segment:
 
@@ -246,12 +247,12 @@ Section 6 of `doc/refactor/CAN-over-SPI/plan.md` assigns the four Pi cores:
 |---|---|
 | 0 | main robot loop (FIFO 75), MQTT client and logger (nice +10), DriverStation, network and storage IRQs |
 | 1 | `dracobip_service` control thread (FIFO 84) and nothing else |
-| 2 | left and right leg (FIFO 90), Composer (FIFO 85) |
+| 2 | `legs` tick (FIFO 90): one thread steps the left leg, then the right leg, every 2.5 ms |
 | 3 | CAN/SPI IRQ threads (FIFO 89), `can-rx-0/1` (FIFO 88), `ksoftirqd/3` (FIFO 87), IMU reader (FIFO 80) |
 
 The robot side needs no installation: every thread reads its entry from the
 `scheduling:` block of `config/config.yaml` and logs one line such as
-`[sched] left: fifo/90 cpu=2` at startup. `scheduling.enabled: false` restores
+`[sched] legs: fifo/90 cpu=2` at startup. `scheduling.enabled: false` restores
 the old behaviour (priorities only, no affinity).
 
 **Privileges for a hand-started `Kuavo`.** SCHED_FIFO and `mlockall` need
@@ -357,8 +358,10 @@ The wrapper reads the environment variables from each unit file and passes them 
 
 | Service | Motor IDs | Bus | Simulated leg |
 |---|---|---|---|
-| `damiao-simulator-left` | `1,2,3,4,5` | `can0` (SocketCAN) | Left |
-| `damiao-simulator-right` | `6,7,8,9,10` | `can1` (SocketCAN) | Right |
+| `damiao-simulator-left` | `1,2,3,4,5` | `can0` (SocketCAN, CAN FD) | Left |
+| `damiao-simulator-right` | `6,7,8,9,10` | `can0` (SocketCAN, CAN FD) | Right |
+
+Both legs share the FD motor bus, as on the robot. The simulator reads the interface MTU at start: 72 (an `fd on` HAT channel or the vcan the unit creates) makes it answer with FD frames and the bit-rate switch, 16 keeps classic frames.
 
 Both units run on SocketCAN and order themselves after
 `vcan-interfaces.service` (section 7). The E810 UDP mode is still in the
@@ -435,7 +438,7 @@ Environment="IMU_SIMULATOR=/home/<user>/work/Kuavo/cmake-build-debug/tools/ImuSi
 | `IMU_SIMULATOR` | `/usr/local/bin/ImuSimulator` | Path to the IMU simulator binary |
 | `IMU_SIMULATOR_FREQ` | `250` | Streaming frequency (Hz) |
 | `IMU_SIMULATOR_BASE` | `0x515` | CAN base ID (hex) |
-| `IMU_SIMULATOR_CAN` | `can0` (unit) / empty (wrapper) | SocketCAN interface; empty selects UDP mode |
+| `IMU_SIMULATOR_CAN` | `can1` (unit) / empty (wrapper) | SocketCAN interface (the IMU bus); empty selects UDP mode |
 | `IMU_SIMULATOR_LOCAL` | `8891` | UDP mode only: local port bound by the simulator |
 | `IMU_SIMULATOR_REMOTE` | `8890` | UDP mode only: remote port (ImuReader listens here) |
 
@@ -583,7 +586,10 @@ robot, so the committed `config/config.yaml` (`transport: socketcan`), the CAN
 filters and every `candump`/`canbusload` command are the same on both. The
 unit skips itself where the `mcp251xfd` driver has bound a controller and
 conflicts with `can-interfaces.service`; exactly one of the two is enabled on a
-given box. Never enable it on the robot.
+given box. Never enable it on the robot. The unit sets `can0` to MTU 72, the
+CAN FD motor bus, and `can1` to MTU 16, the classic IMU bus, so an FD frame
+is refused on `can1` exactly as on hardware (`KUAVO_VCAN_FD_IFACES` picks the
+FD set; empty for the classic fallback).
 
 ### 7.1 Hardware-free run
 
@@ -598,7 +604,8 @@ sudo systemctl daemon-reload
 sudo systemctl disable --now can-interfaces 2>/dev/null   # must not run beside the vcan unit
 sudo systemctl enable --now vcan-interfaces damiao-simulator-left damiao-simulator-right imu-simulator
 ip -br link show type vcan            # can0 and can1 UNKNOWN (up)
-candump -t d can0 | head             # IMU frames 0x515-0x517 every 4 ms
+ip -d link show can0 | grep -o 'mtu [0-9]*'   # mtu 72 (FD motor bus); can1 reports mtu 16
+candump -t d can1 | head             # IMU frames 0x515-0x517 every 4 ms
 ```
 
 Then the robot side, exactly as on hardware (sections 1 and 2):
@@ -608,10 +615,11 @@ the enabled-teleop DriverStation packet from `tools/ds_packets/` over the
 local MQTT broker (section 6); `teleopInit` enables both legs.
 
 Without root for the units, the same run works with plain processes:
-`modprobe vcan` and the two `ip link add ... type vcan` commands once, then
-`DamiaoSimulator -ids 1,2,3,4,5 -can can0`, `DamiaoSimulator -ids 6,7,8,9,10
--can can1`, `ImuSimulator -freq 250 -base_id 0x515 -can can0`, which are the
-arguments the wrappers produce.
+`modprobe vcan`, the two `ip link add ... type vcan` commands and
+`ip link set can0 mtu 72`, `ip link set can1 mtu 16` once (MTU changes need
+the link down), then `DamiaoSimulator -ids 1,2,3,4,5 -can can0`,
+`DamiaoSimulator -ids 6,7,8,9,10 -can can0`, `ImuSimulator -freq 250
+-base_id 0x515 -can can1`, which are the arguments the wrappers produce.
 
 ### 7.2 Limits and the optional wire-time approximation
 

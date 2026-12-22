@@ -40,8 +40,11 @@ void InitializeHAL() {
     mqClient->loadConfig("");
     hal::InitializeDriverStation();
     mqClient->start();
-    hal::init::InitializeCANAPI(0);// for left leg
-    hal::init::InitializeCANAPI(1);// for right leg
+    // One CanBus per bus named by a leg's server_id (config motor.legs). A bus
+    // no leg names (the IMU's can1) is left to its own reader.
+    for (int busId : Config::instance().motorBuses()) {
+        hal::init::InitializeCANAPI(busId);
+    }
 
     //    InitializeConstants();
     //    InitializeCounter();

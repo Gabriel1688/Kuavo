@@ -1,5 +1,5 @@
 [Unit]
-Description=Damiao multi-motor simulator (left leg, motors 1-5 on can0)
+Description=Damiao multi-motor simulator (left leg, motors 1-5 on can0, CAN FD motor bus)
 Documentation=https://github.com/cognition-x/Kuavo/blob/main/services/damiao-simulator
 # Needs the bus it sits on; on a hardware-free box that is a vcan from
 # vcan-interfaces.service (never enabled on the robot, where this unit has no

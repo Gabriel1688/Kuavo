@@ -99,3 +99,11 @@ the two agree on a known record.
   cleared with BIT MODIFY (the library has no public call for this), and
   the count goes into the status record.
 - USB CDC ignores the baud rate; at 2 750 frames/s the stream is 66 kB/s.
+
+## Which bus the probe can see
+
+The MCP2515 is a classic CAN controller. Since 2026-12-22 the motors share one
+CAN FD bus (`can0`, 5 Mbit/s data phase, change `one-tick-leg-control-canfd`);
+the probe cannot decode those frames and, in listen-only mode, stays silent on
+that bus, so a capture there is empty. Use the probe on `can1`, the IMU bus,
+which stays classic 1 Mbit/s. The motor bus keeps the Windows analyser.
