@@ -49,7 +49,7 @@ void ImuReader::start() {
         SPDLOG_WARN("ImuReader: imu.num_frames {} out of range [1..{}], using 3", m_numFrames, kMaxFrames);
         m_numFrames = 3;
     }
-    m_rateHz = cfg.rateHz > 0 ? cfg.rateHz : 250.0;
+    m_rateHz = cfg.rateHz > 0 ? cfg.rateHz : 500.0;
 
     m_transport = makeTransport();
     if (!m_transport || !m_transport->open()) {

@@ -1,5 +1,5 @@
 [Unit]
-Description=LPMS-IG1 IMU simulator (0x515-0x517 at 250 Hz on can1, the IMU bus, classic CAN)
+Description=LPMS-IG1 IMU simulator (0x515-0x517 at 500 Hz on can1, the IMU bus, classic CAN)
 Documentation=https://github.com/cognition-x/Kuavo/blob/main/services/imu-simulator
 # Needs the bus it sits on; on a hardware-free box that is a vcan from
 # vcan-interfaces.service (never enabled on the robot, where this unit has no
@@ -16,7 +16,7 @@ Type=simple
 #   Environment="IMU_SIMULATOR_CAN="
 # restores the wrapper's UDP defaults.
 Environment="IMU_SIMULATOR=/usr/local/bin/ImuSimulator"
-Environment="IMU_SIMULATOR_FREQ=250"
+Environment="IMU_SIMULATOR_FREQ=500"
 Environment="IMU_SIMULATOR_BASE=0x515"
 Environment="IMU_SIMULATOR_CAN=can1"
 ExecStart=/usr/local/bin/imu-simulator

@@ -268,6 +268,18 @@ void Robot::robotPeriodic() {
                         bus, b.transportName(), b.txFrames(), b.rxFrames(), b.txFailures(),
                         b.rxDropped(), b.rxErrorFrames(), static_cast<int>(b.state()));
         }
+        // Command pipeline per leg (leg-tick-controller-sync D9): the sequence
+        // last dispatched, repeats and skips of the controller's sequence, commands
+        // tagged with a frame older than the previous tick, and ticks whose previous
+        // dispatch did not get every motor's reply. tick_seq is the header counter.
+        if (m_shm) {
+            for (Legged* leg : {&leftLeg, &rightLeg}) {
+                SPDLOG_INFO("[legs] {} tick_seq={} applied={} repeats={} skips={} late_cmds={} incomplete={}",
+                            leg->getName(), m_shm->leg_tick_seq.load(std::memory_order_relaxed),
+                            leg->appliedSequence(), leg->repeats(), leg->skips(), leg->lateCommands(),
+                            leg->incompleteExchanges());
+            }
+        }
     }
 
     // D6: Parameter query round-robin at 10Hz (every 10th cycle)
@@ -418,6 +430,7 @@ void Robot::detachSharedMemory() {
     leftLeg.setEnable(false);
     rightLeg.setEnable(false);
     m_legTick.stop();  // joins: no step runs after this line
+    m_legTick.setTickEpilogue(nullptr);  // the epilogue holds the segment pointer
 
     // 3. Clear subsystem SHM pointers (threads are stopped, no races).
     leftLeg.setShmPointers(nullptr, nullptr);
@@ -441,8 +454,26 @@ void Robot::attachSharedMemory() {
     // Set SHM pointers while threads are stopped (no races), then restart.
     leftLeg.setShmPointers(m_shm, &m_shm->motor_group_a_stage);
     rightLeg.setShmPointers(m_shm, &m_shm->motor_group_b_stage);
-    // D12: the controller publishes its own rate; a mismatch is a warning, not a refusal.
+    // leg-tick-controller-sync D4: the controller publishes its compile-time
+    // rate; a mismatch with control.leg_hz is an error and both legs refuse to
+    // enable (Legged::onRateCheck). The tick, staging and heartbeat observation
+    // continue so the mismatch is visible.
     m_legTick.checkRate(m_shm->control_freq_hz, "controller");
+    // leg-tick-controller-sync D1, D3, D7: after both legs stepped, publish the
+    // tick: grid point, wake time, counter (the futex word), then the wake.
+    // The controller waits on the counter with tick_wait; a controller that
+    // only polls still sees the counter move. control.wake_controller false
+    // leaves the counter and timestamps but skips the FUTEX_WAKE syscall.
+    {
+        mercury::SharedMemoryLayout* shm = m_shm;
+        const bool wake = Config::instance().control().wakeController;
+        m_legTick.setTickEpilogue([shm, wake](uint64_t gridNs) {
+            shm->leg_tick_ns.store(gridNs, std::memory_order_relaxed);
+            shm->leg_wake_ns.store(mercury::get_monotonic_ns(), std::memory_order_relaxed);
+            shm->leg_tick_seq.fetch_add(1, std::memory_order_release);
+            if (wake) mercury::tick_wake(shm->leg_tick_seq);
+        });
+    }
     m_legTick.start();
 
 }

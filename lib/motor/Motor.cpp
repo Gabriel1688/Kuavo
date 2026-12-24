@@ -1,5 +1,5 @@
 #include "Motor.h"
-#include "../../include/mercury_shm.h"
+#include <mercury_shm.h>
 #include "common/Config.h"
 #include "spdlog/spdlog.h"
 #include <stdexcept>

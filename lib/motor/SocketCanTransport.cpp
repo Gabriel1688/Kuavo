@@ -1,5 +1,5 @@
 #include "SocketCanTransport.h"
-#include "../../include/mercury_shm.h"
+#include <mercury_shm.h>
 #include "spdlog/spdlog.h"
 
 #include <cerrno>

@@ -66,7 +66,7 @@ static uint64_t monotonic_us() {
 }
 ```
 
-The project-wide helper `mercury::get_monotonic_ns()` in `include/mercury_shm.h`
+The project-wide helper `mercury::get_monotonic_ns()` in `mercury_shm.h` (Controller_Bip's header, fetched at the pinned commit)
 is equivalent and used in `Motor.cpp`.
 
 ### Changes
@@ -127,7 +127,7 @@ while (m_entryThreadRunning) {
   for periodic threads (absolute wakeup avoids drift). The Composer thread is
   the reference implementation.
 - **Timestamps for logging / telemetry:** Use `mercury::get_monotonic_ns()`
-  from `include/mercury_shm.h`.
+  from `<mercury_shm.h>`.
 
 ---
 

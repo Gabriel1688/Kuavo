@@ -15,6 +15,11 @@
  *   4. the bus monitor faults every member once per tick while the bus is off
  *   5. a subsystem not attached to a tick still runs on its own thread at the
  *      configured rate (standalone path)
+ *   6. grid alignment: every scheduled wake handed to the members is a whole
+ *      multiple of the period on CLOCK_MONOTONIC, for two ticks started at
+ *      different moments (leg-tick-controller-sync D2)
+ *   7. the tick epilogue runs once per tick, after the last member stepped,
+ *      with the tick's grid time (leg-tick-controller-sync D3)
  * Exit code 0 on success, 1 on any failed check.
  */
 #include "common/Config.h"
@@ -61,6 +66,7 @@ public:
 
     std::vector<uint64_t> starts() { std::lock_guard<std::mutex> l(m_mutex); return m_starts; }
     std::vector<uint64_t> orders() { std::lock_guard<std::mutex> l(m_mutex); return m_orders; }
+    std::vector<uint64_t> tickStarts() { std::lock_guard<std::mutex> l(m_mutex); return m_tickStarts; }
     size_t count() { std::lock_guard<std::mutex> l(m_mutex); return m_starts.size(); }
     void clear() { std::lock_guard<std::mutex> l(m_mutex); m_starts.clear(); m_orders.clear(); m_tickStarts.clear(); }
     void sleepOnce(int us) { m_sleepOnceUs = us; }
@@ -156,11 +162,18 @@ int main(int argc, char **argv) {
         usleep(300 * 1000);
         tick.stop();
         auto st = a.starts();
-        double minDt = 1e12;
-        for (size_t i = 1; i < st.size(); i++) minDt = std::min(minDt, (st[i] - st[i - 1]) / 1000.0);
-        printf("     overruns=%lu min_interval_us=%.0f\n", tick.stats().overruns, minDt);
+        // The interval that follows the long step: the re-base must put the next
+        // step on a later grid point, not immediately after the late finish. (The
+        // minimum over all intervals is not used: on a machine with hypervisor
+        // stalls a tick that wakes late is followed by one on the next grid point,
+        // which is the grid design working, not a catch-up burst.)
+        size_t k = 0; double maxGap = 0;
+        for (size_t i = 1; i < st.size(); i++) { double g = (st[i] - st[i - 1]) / 1000.0; if (g > maxGap) { maxGap = g; k = i; } }
+        double afterLong = (k + 1 < st.size()) ? (st[k + 1] - st[k]) / 1000.0 : 1e12;
+        printf("     overruns=%lu long_gap_us=%.0f interval_after_us=%.0f\n", tick.stats().overruns, maxGap, afterLong);
         check(tick.stats().overruns >= 1, "the long step was counted as an overrun");
-        check(minDt >= 0.5 * period_us, "no two steps closer than half a period (no catch-up burst)");
+        check(maxGap >= 3 * period_us, "the long step held the tick for its whole duration");
+        check(afterLong >= 0.5 * period_us, "the step after the re-base is at least half a period later (no catch-up burst)");
     }
 
     // 4. bus monitor
@@ -195,6 +208,64 @@ int main(int argc, char **argv) {
         const double expected = 1e9 / period;
         printf("     steps in 1 s = %zu (expected about %.0f)\n", n, expected);
         check(n > 0.9 * expected && n < 1.1 * expected, "standalone loop runs at the configured rate");
+    }
+
+    // 6. grid alignment of the scheduled wakes
+    printf("6. scheduled wakes lie on the period grid\n");
+    {
+        std::vector<uint64_t> all;
+        for (int run = 0; run < 2; run++) {
+            ControlTick tick("legs-test", period);
+            Member a("a");
+            a.attachTo(tick);
+            usleep(run == 0 ? 0 : static_cast<useconds_t>(period_us / 3));  // start the second run off-grid
+            tick.start();
+            usleep(300 * 1000);
+            tick.stop();
+            auto ts = a.tickStarts();
+            all.insert(all.end(), ts.begin(), ts.end());
+        }
+        size_t offGrid = 0, repeats = 0;
+        for (size_t i = 0; i < all.size(); i++) {
+            if (all[i] % period != 0) offGrid++;
+            if (i > 0 && all[i] == all[i - 1]) repeats++;
+        }
+        printf("     wakes=%zu off_grid=%zu repeated_grid_points=%zu\n", all.size(), offGrid, repeats);
+        check(all.size() > 100, "both runs produced ticks");
+        check(offGrid == 0, "every tickStartNs is a whole multiple of the period");
+        check(repeats == 0, "no grid point was stepped twice");
+    }
+
+    // 7. epilogue once per tick, after the last member
+    printf("7. tick epilogue\n");
+    {
+        ControlTick tick("legs-test", period);
+        Member a("a"), b("b");
+        a.attachTo(tick); b.attachTo(tick);
+        std::mutex em;
+        std::vector<uint64_t> epGrid, epOrder;
+        tick.setTickEpilogue([&](uint64_t gridNs) {
+            std::lock_guard<std::mutex> l(em);
+            epGrid.push_back(gridNs);
+            epOrder.push_back(g_order.fetch_add(1));
+        });
+        tick.start();
+        usleep(500 * 1000);
+        tick.stop();
+        auto bo = b.orders(), bt = b.tickStarts();
+        std::lock_guard<std::mutex> l(em);
+        const size_t n = std::min(epOrder.size(), bo.size());
+        bool afterLast = true, sameGrid = true, onGrid = true;
+        for (size_t i = 0; i < n; i++) {
+            afterLast = afterLast && (epOrder[i] == bo[i] + 1);   // right after the last member's step
+            sameGrid = sameGrid && (epGrid[i] == bt[i]);           // the grid time the members saw
+            onGrid = onGrid && (epGrid[i] % period == 0);
+        }
+        printf("     ticks=%lu epilogues=%zu member_b_steps=%zu\n", tick.stats().ticks, epGrid.size(), bo.size());
+        check(epGrid.size() == tick.stats().ticks, "epilogue ran exactly once per tick");
+        check(epGrid.size() == bo.size(), "one epilogue per step of the last member");
+        check(afterLast, "the epilogue ran immediately after the last member in every tick");
+        check(sameGrid && onGrid, "the epilogue received the tick's grid time");
     }
 
     printf("%s (%d failure%s)\n", g_failures == 0 ? "ALL PASSED" : "FAILED", g_failures, g_failures == 1 ? "" : "s");

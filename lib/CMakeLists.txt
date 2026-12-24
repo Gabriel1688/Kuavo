@@ -79,6 +79,7 @@ target_include_directories(framework
 target_link_libraries(
         framework
         PUBLIC
+        mercury_shm
         websockets
         spdlog
         Eigen3::Eigen

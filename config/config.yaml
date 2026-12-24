@@ -32,11 +32,17 @@ udp:
 
 # --- Control ---
 # Leg control tick: one real-time thread ("legs") steps the left leg, then the
-# right leg, once per tick. 400 Hz is the FD single-bus budget (TD-004); the
-# accepted range is 100..1000. Fallback with the same wiring: leg_hz 200 and
-# can.buses[0].fd false (classic 1 Mbit/s, about 50 % bus load).
+# right leg, once per tick, on grid points of CLOCK_MONOTONIC. 400 Hz is the FD
+# single-bus budget (TD-004); the accepted range is 100..1000, but only 400
+# passes the attach guard against the shipped controller, which publishes its
+# compile-time 400 Hz in the shared-memory header: on a mismatch the legs refuse
+# to enable (leg-tick-controller-sync D4). There is no 200 Hz fallback.
+# wake_controller: after both legs published, the tick wakes the controller
+# waiting on the header's tick counter (futex). false keeps the counter and the
+# timestamps but skips the wake (the controller then polls on its own grid).
 control:
   leg_hz: 400
+  wake_controller: true
 # --- CAN transport ---
 # How the motors and the IMU reach the HAT.  "socketcan" talks to can0/can1,
 # which are the Waveshare 2-CH CAN FD HAT channels on the robot and vcan
@@ -72,7 +78,7 @@ imu:
   value_mode: float           # float or int
   base_id: 0x515
   num_frames: 3
-  rate_hz: 250
+  rate_hz: 500                # 1500 frames/s, 17 to 20 % of can1; set in the IMU with the vendor tool
 
 # --- Motor ---
 motor:

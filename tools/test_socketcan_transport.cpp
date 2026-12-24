@@ -20,7 +20,7 @@
  * Exit code 0 on success, 1 on any failed check.
  */
 
-#include "../include/mercury_shm.h"
+#include <mercury_shm.h>
 #include "motor/SocketCanTransport.h"
 
 #include <cstdio>

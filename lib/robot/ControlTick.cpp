@@ -24,11 +24,16 @@ void ControlTick::add(ControlTickMember &m) {
     m_members.push_back(&m);
 }
 
-void ControlTick::checkRate(uint32_t peerHz, const char *peerName) {
-    if (peerHz == 0 || peerHz == rateHz() || m_rateWarned) return;
-    m_rateWarned = true;
-    SPDLOG_WARN("ControlTick[{}]: tick rate {} Hz differs from {} rate {} Hz; running at {} Hz (control.leg_hz)",
-                m_name, rateHz(), peerName, peerHz, rateHz());
+bool ControlTick::checkRate(uint32_t peerHz, const char *peerName) {
+    const bool refused = peerHz != 0 && peerHz != rateHz();
+    if (refused && !m_rateLogged) {
+        m_rateLogged = true;
+        SPDLOG_ERROR("ControlTick[{}]: tick rate {} Hz (control.leg_hz) differs from {} rate {} Hz: "
+                     "members will not enable until the rates agree; tick and staging continue",
+                     m_name, rateHz(), peerName, peerHz);
+    }
+    for (auto *m : m_members) m->onRateCheck(refused, rateHz(), peerHz);
+    return !refused;
 }
 
 void ControlTick::start() {
@@ -64,6 +69,7 @@ void ControlTick::stop() {
         pthread_join(m_thread, nullptr);
         m_threadStarted = false;
     }
+    m_rateLogged = false;  // the next attach may log a mismatch again
     Stats s = stats();
     SPDLOG_INFO("ControlTick[{}]: stopped after {} ticks, {} overruns, worst lateness {} us",
                 m_name, s.ticks, s.overruns, s.worstLateNs / 1000);
@@ -86,7 +92,10 @@ uint32_t ControlTick::lastDurationUs(size_t i) const {
 void ControlTick::run() {
     const uint64_t period = m_periodNs;
     const uint64_t ticksPerLog = (1'000'000'000ULL + period - 1) / period;  // about one line per second
-    uint64_t next = nowNs() + period;
+    // Grid alignment (leg-tick-controller-sync D2): the first wake and every
+    // re-base land on a whole multiple of the period on CLOCK_MONOTONIC, so a
+    // peer computing the same grid from the same period holds a fixed phase.
+    uint64_t next = (nowNs() / period + 1) * period;
     uint64_t sinceLog = 0;
     Stats local;
     uint64_t logOverruns = 0, logWorstLate = 0;
@@ -101,8 +110,9 @@ void ControlTick::run() {
         } while (rc == EINTR && m_running.load(std::memory_order_acquire));
         if (!m_running.load(std::memory_order_acquire)) break;
 
+        const uint64_t grid = next;  // the scheduled wake: a grid point
         const uint64_t t0 = nowNs();
-        const uint64_t late = t0 > next ? t0 - next : 0;
+        const uint64_t late = t0 > grid ? t0 - grid : 0;
         local.ticks++;
         local.lastLateNs = late;
         if (late > local.worstLateNs) local.worstLateNs = late;
@@ -124,17 +134,23 @@ void ControlTick::run() {
         for (size_t i = 0; i < m_members.size(); i++) {
             m_members[i]->tickDrainMessages();
             const uint64_t s0 = nowNs();
-            m_members[i]->tickStep(t0);
+            m_members[i]->tickStep(grid);
             m_durationsUs[i].store(static_cast<uint32_t>((nowNs() - s0) / 1000ULL), std::memory_order_relaxed);
         }
 
-        // D11: a slot already missed is skipped, never run back to back.
+        // D3 (leg-tick-controller-sync): the epilogue runs after the last
+        // member stepped, before the overrun check. The robot signals the
+        // controller from here.
+        if (m_epilogue) m_epilogue(grid);
+
+        // D11: a slot already missed is skipped, never run back to back; the
+        // re-base snaps to the next grid point after the late finish.
         next += period;
         const uint64_t t1 = nowNs();
         if (t1 >= next || late >= period) {
             local.overruns++;
             logOverruns++;
-            next = t1 + period;
+            next = (t1 / period + 1) * period;
         }
 
         if (++sinceLog >= ticksPerLog) {

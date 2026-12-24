@@ -19,6 +19,8 @@ endif()
 include(FetchContent)
 FetchContent_Declare(spdlog URL https://github.com/gabime/spdlog/archive/refs/tags/v1.15.0.tar.gz)
 FetchContent_MakeAvailable(spdlog)
+# The shared-memory header, fetched from Controller_Bip at a pinned commit.
+include(cmake/MercuryShmHeader.cmake)
 
 SET(THIS_COM "${PROJECT_SOURCE_DIR}/")
 set(KuavoConfigPath "${THIS_COM}config/")

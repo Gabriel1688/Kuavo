@@ -159,6 +159,12 @@ public:
         if (faults.fetch_add(1) == 0) faultedAtStep = steps.load();
         disabled = true;
     }
+    void onRateCheck(bool refused, uint32_t, uint32_t) override {
+        rateChecks.fetch_add(1);
+        enableRefused = refused;
+    }
+    std::atomic<int> rateChecks{0};
+    std::atomic<bool> enableRefused{false};
     std::atomic<int> steps{0};
     std::atomic<int> faults{0};
     std::atomic<int> faultedAtStep{-1};
@@ -167,14 +173,15 @@ private:
     std::string m_name;
 };
 
-// Counts warnings whose text contains a needle (for "exactly one warning").
+// Counts messages at one level whose text contains a needle (for "exactly once").
 class CountingSink final : public spdlog::sinks::base_sink<std::mutex> {
 public:
-    explicit CountingSink(std::string needle) : m_needle(std::move(needle)) {}
+    explicit CountingSink(std::string needle, spdlog::level::level_enum level = spdlog::level::warn)
+        : m_needle(std::move(needle)), m_level(level) {}
     std::atomic<int> hits{0};
 protected:
     void sink_it_(const spdlog::details::log_msg &msg) override {
-        if (msg.level == spdlog::level::warn &&
+        if (msg.level == m_level &&
             std::string(msg.payload.data(), msg.payload.size()).find(m_needle) != std::string::npos) {
             hits.fetch_add(1);
         }
@@ -182,6 +189,7 @@ protected:
     void flush_() override {}
 private:
     std::string m_needle;
+    spdlog::level::level_enum m_level;
 };
 }  // namespace
 
@@ -302,22 +310,33 @@ int main(int argc, char **argv) {
         tick.stop();
     }
 
-    // 6d. the rate check warns exactly once (D12)
+    // 6d. a rate mismatch refuses enable (leg-tick-controller-sync D4): one
+    //     error naming both rates, every member told not to enable; matching
+    //     rates clear the refusal and log nothing
     {
-        auto sink = std::make_shared<CountingSink>("differs from");
+        auto sink = std::make_shared<CountingSink>("differs from", spdlog::level::err);
         auto prev = spdlog::default_logger();
         spdlog::set_default_logger(std::make_shared<spdlog::logger>("count", sink));
         spdlog::set_level(spdlog::level::warn);
         ControlTick slow("legs-test", 5'000'000);   // 200 Hz legs
-        slow.checkRate(400, "controller");           // 400 Hz controller
+        LegStub left("left"), right("right");
+        slow.add(left);
+        slow.add(right);
+        const bool first = slow.checkRate(400, "controller");   // 400 Hz controller
         slow.checkRate(400, "controller");
         slow.checkRate(400, "controller");
-        check(sink->hits.load() == 1, "leg_hz 200 against a 400 Hz controller warns exactly once");
+        check(!first, "checkRate reports the mismatch");
+        check(sink->hits.load() == 1, "leg_hz 200 against a 400 Hz controller logs one error naming both rates");
+        check(left.enableRefused.load() && right.enableRefused.load(), "mismatch refuses enable on both legs");
+        check(left.rateChecks.load() == 3 && right.rateChecks.load() == 3, "every check reaches every member");
         ControlTick same("legs-test", 2'500'000);
-        same.checkRate(400, "controller");
+        LegStub ok("ok");
+        same.add(ok);
+        const bool match = same.checkRate(400, "controller");
         spdlog::set_default_logger(prev);
         spdlog::set_level(spdlog::level::warn);
-        check(sink->hits.load() == 1, "matching rates do not warn");
+        check(match && sink->hits.load() == 1, "matching rates log nothing");
+        check(!ok.enableRefused.load() && ok.rateChecks.load() == 1, "matching rates leave enable allowed");
     }
 
     // 7. after close(), sends fail fast and the RX thread is gone

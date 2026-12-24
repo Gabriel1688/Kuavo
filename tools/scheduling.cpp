@@ -110,7 +110,7 @@ struct SourceDoubleBuffer {
 
 // ============================================================
 // Simulated data structures matching Kuavo motor topology [1]
-// 5 motors per leg, 10 total (mirrors include/mercury_shm.h)
+// 5 motors per leg, 10 total (mirrors mercury_shm.h)
 // ============================================================
 
 static constexpr int MOTORS_PER_GROUP = 5;

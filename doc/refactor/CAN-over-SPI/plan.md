@@ -102,7 +102,7 @@ frame with 8 data bytes costs about 48 to 55 µs on the wire at these rates.
 | Traffic | Frames / s | Wire time per tick | Bus utilisation |
 |---|---|---|---|
 | Motor bus, 400 Hz: 10 commands + 10 replies per tick | 8 000 | 1.0 to 1.1 ms of 2.5 ms | 40 to 45 % |
-| IMU bus, classic 1 Mbit/s: 3 frames (0x515..0x517) at 250 Hz | 750 | | 8 to 10 % |
+| IMU bus, classic 1 Mbit/s: 3 frames (0x515..0x517) at 500 Hz (250 Hz until 2026-12-23) | 1 500 | 0.33 to 0.41 ms burst per 2 ms cycle | 17 to 20 % |
 
 Fallback with the same wiring: `can.buses[0].fd: false` and
 `control.leg_hz: 200`. Classic 8-byte frames (110 to 135 bits with stuffing)
@@ -136,6 +136,26 @@ on `vcan` only. Do not invest in the UDP transport beyond moving existing code.
 `dispatchMessage()`, the subscriber table, the pending-reply map and the
 param-cache path moves over unchanged. `CANAPI.cpp` and `CAN.cpp` change only
 in the class name they call.
+
+### 3.7 Leg tick and controller on one grid (2026-12-23, OpenSpec change `leg-tick-controller-sync`)
+
+Design in `doc/kuavo_DracoBip_sync_solution.md`. The leg tick wakes on grid
+points of `CLOCK_MONOTONIC` (whole multiples of the 2.5 ms period) and
+re-bases to the next grid point after an overrun, so its phase comes from the
+clock, not from start order. Each leg samples and publishes its staging block
+before it reads and dispatches the command. After both legs published, an
+epilogue installed by `Robot` writes the grid time and the wake time into the
+shared-memory header, increments the header's tick counter and wakes the
+controller, which waits on that counter with a futex and an absolute deadline
+on the same grid plus a fixed offset. Layout v8 adds to the header
+`leg_tick_seq`, `leg_tick_ns`, `leg_wake_ns`; to each motor staging block
+`cmd_sequence_applied` and `replies_mask`; to the command `frame_tick_seq`.
+The header is owned by the Controller_Bip repository from v8 on and fetched
+at a pinned commit. The controller's rate stays compile-time 400 Hz; a
+mismatch with `control.leg_hz` refuses to enable the legs, so the 200 Hz
+classic fallback of TD-004 is retired and CAN FD on the motor bus is required.
+The IMU streams at 500 Hz on `can1` so every controller tick sees a fresh
+sample.
 
 ## 4. Software design
 
@@ -762,6 +782,39 @@ On the robot, with the E810 bridges still in place:
 Only these genuinely wait for the HAT: the SPI0 to SPI1 loopback (7.2), the
 one-motor bench on the HAT (7.3), the per-channel CPU cost of SPI1 versus
 SPI0, and bus-off on the real harness through the HAT.
+
+**Interim run 2026-12-23 (VM, v7 controller, Kuavo with the grid tick, the new step order, IMU at 500 Hz):**
+legs enabled 10 s against `dracobip_service` v7 and the SocketCAN simulators. Stage timestamps of both legs
+precede the same tick's first command frame on `can0` by 7 to 15 µs (p10 to p90) and follow the previous
+tick's by 2.49 ms (3122 samples read from the segment against `candump -L`), so the frame is published
+before the dispatch. `[imu]` 2500 cycles in 5 s, 0 drops, 0 out of range at 500 Hz; `can1` carried 1442
+frames/s over the whole run including hypervisor stalls (the simulator paces each cycle on an absolute
+deadline and re-bases after a stall). The tick logged 43 overruns in 4043 ticks on this non-RT VM. A first
+attempt lost the legs to a 110 ms hypervisor pause of the controller (heartbeat stale, detach, reattach,
+legs stay disabled), which is the intended fault behaviour. The v8 items of this section are still open.
+
+**2026-12-23, VM, leg-tick-controller-sync (section 7.6, logic part).** Controller_Bip `720d761` (`dracobip_service` with the grid wake, offset 150 µs and wait cap 300 µs placeholders) against this tree with layout v8 fetched at Controller_Bip `e790b1a`; simulators on `can0` (FD) and `can1` (IMU at 500 Hz). 64 s enabled: the header counter advanced once per executed tick (396.9 per s in a 3 s trace, 182 skipped slots in 25889 ticks), `wake - grid` 163 to 312 µs in steady snapshots, applied command one behind or equal to the controller's sequence, all replies present in every snapshot. Pipeline counters over 64 s: repeats 267/278, skips 48/59, late commands 248/224, incomplete exchanges 853/466 (left/right), against 182 robot overruns and 339 controller overruns; every second with counters had an overrun or late frame on one side, no second was quiet on both. Faults: controller stopped 120 ms: 39 repeats in that second, heartbeat disable, detach and reattach 80 ms later, counters frozen; robot stopped 120 ms: controller late frames +46 in that second, then 0 to 2 per second, no restart. Against `shm_test_producer --on-tick --freq 400` for 60 s: several seconds with every counter 0, counters otherwise only in seconds with overruns (406 robot overruns, worst lateness 61 ms). The zero-counter criterion is a Pi measurement (7.6 timing part).
+
+**Same day, same VM, with real-time priority granted** (`RLIMIT_RTPRIO` 99 and unlimited memlock for the user; the robot's `legs` thread at FIFO 90 on CPU 2, `can-rx-0` FIFO 88, the controller FIFO 80 on CPU 1, `mlockall` ok): the counters did not improve. 64 s: repeats 318/347, skips 137/166, late commands 399/358, incomplete 878/731; robot 242 overruns with worst lateness 25 ms, controller 401 overruns, compute 206 µs mean and 1.8 ms max. A bare probe (one pinned thread, absolute `clock_nanosleep` at 400 Hz, 20 s, nothing else of ours running) explains why: FIFO 90 gives p50 63 µs but p99 2.3 ms, 277 of 7936 wakes later than 1 ms and a worst of 8.2 ms; FIFO 84 and SCHED_OTHER have the same tail (p99 2.5 ms, about 300 wakes later than 1 ms). The tail is the VMware host descheduling the vCPU, which the guest kernel cannot see or prevent (no steal time reported), so on this VM about 3.5 % of all wakes miss by more than a period regardless of priority. The counters are the designed response to that, and the zero criterion stays with the Pi run.
+
+### 7.6 Phase lock between the leg tick and the controller (section 3.7)
+
+Hardware-free, on any box with the simulators and a v8 `dracobip_service`
+(logic): over 60 s the applied command sequence in each staging block rises by
+one per tick; repeats, skips, late commands and incomplete exchanges read 0
+apart from events both logs attribute to a VM pause; the header's tick
+counter equals ticks minus overruns. Fault injection: `SIGSTOP` the controller
+for 100 ms (repeat counts rise, the heartbeat timeout disables, counters stop
+after `SIGCONT`); `SIGSTOP` Kuavo for 100 ms (the controller's late-frame
+counter rises and recovers without a restart).
+
+On the Pi (timing, run by the owner): the per-tick controller cost from its
+status line and the `leg_wake_ns - leg_tick_ns` distribution from
+`shm_inspect` set the controller's offset and wait cap; then the histogram of
+controller check time minus `leg_tick_ns` peaks at the offset with p99 under
+offset plus 100 µs and no second mode, controller syscalls per tick 0 in
+steady state (`perf stat -e raw_syscalls:sys_enter`), overruns 0 on both
+sides. Results are recorded under 7.5 as they come in.
 
 ## 8. Challenges and migration plan
 

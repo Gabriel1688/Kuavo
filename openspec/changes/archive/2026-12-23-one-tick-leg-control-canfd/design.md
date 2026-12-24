@@ -110,9 +110,11 @@ When a tick starts later than one period, the missed slot is skipped, the next d
 
 **D12. Rate mismatch with the controller warns once.**
 At attach time the tick compares `control.leg_hz` with the rate the controller publishes in the shared-memory header and logs one warning naming both when they differ, then runs. The 200 Hz fallback against a 400 Hz controller stays legal.
+*Note 2026-12-23: superseded by `leg-tick-controller-sync` D4. The mismatch is now an error and the legs refuse to enable.*
 
 **D13. Fallback keeps the wiring: classic 1 Mbit/s on the single motor bus at 200 Hz.**
 `can.buses[0].fd: false` and `control.leg_hz: 200`; nothing else moves. Twenty classic frames per 5 ms tick is about 2.4 ms of wire, around 50 % load, with the IMU still alone on `can1`. The two-bus layout is no longer the documented fallback, because it needs the right-leg harness and the IMU cable moved. This replaces the five-key fallback named in D7.
+*Note 2026-12-23: retired by `leg-tick-controller-sync`. The controller's rate is compile-time 400 Hz and a mismatch refuses enable, so there is no configuration-only fallback; CAN FD on the motor bus is required (TD-004).*
 
 ## Risks / Trade-offs
 

@@ -200,6 +200,8 @@ public:
     void controllerPeriodic() override;
     /** ControlTick found the motor bus off: disable this leg once (operator re-enables). */
     void onMotorBusFault() override;
+    /** ControlTick compared control.leg_hz with the controller's rate: a mismatch refuses enable. */
+    void onRateCheck(bool refused, uint32_t tickHz, uint32_t peerHz) override;
 
     void onMessage(std::shared_ptr<MESSAGE> message, TCallback callback) override;
 
@@ -213,6 +215,13 @@ public:
 
     /** Base CAN id (1 = left, 7 = right). */
     int getBaseId() const { return baseId; }
+
+    // leg-tick-controller-sync D6/D9 counters, read by Robot's per-second [legs] line.
+    uint64_t appliedSequence() const { return m_appliedSeqSeen.load(std::memory_order_relaxed); }
+    uint64_t repeats() const { return m_cntRepeats.load(std::memory_order_relaxed); }
+    uint64_t skips() const { return m_cntSkips.load(std::memory_order_relaxed); }
+    uint64_t lateCommands() const { return m_cntLateCommands.load(std::memory_order_relaxed); }
+    uint64_t incompleteExchanges() const { return m_cntIncomplete.load(std::memory_order_relaxed); }
 
     /** Human-readable subsystem name. */
     std::string getName() const { return baseId == 1 ? "left" : "right"; }
@@ -270,7 +279,25 @@ private:
     // Motor safety state
     std::atomic<bool> m_motorsFaultDisabled{false};
 
+    // Rate guard (leg-tick-controller-sync D4): set from the tick thread's owner
+    // at attach, read wherever setEnable(true) is called.
+    std::atomic<bool> m_rateRefused{false};
+    std::atomic<bool> m_rateRefusalLogged{false};
+    uint32_t m_rateTickHz = 0;
+    uint32_t m_ratePeerHz = 0;
     // Timing state
     uint64_t m_lastControllerStartNs = 0;
+    uint32_t m_lastStepDurationUs = 0;    // whole step of the previous tick, published in this tick's block
     uint64_t m_stageSequence = 0;         // per-leg publish counter for the staging block
+
+    // Command pipeline state (leg-tick-controller-sync D6, D9). Written on the tick
+    // thread; the counters are atomics so the 100 Hz supervisor can log them.
+    uint64_t m_lastAppliedSeq = 0;        // Command::sequence dispatched in the previous tick, 0 when none
+    uint64_t m_lastDispatchNs = 0;        // when the previous tick's dispatch began (first frame out), 0 when none
+    uint8_t  m_lastDispatchMask = 0;      // bit i: motor i was commanded in the previous tick
+    std::atomic<uint64_t> m_appliedSeqSeen{0};
+    std::atomic<uint64_t> m_cntRepeats{0};      // same sequence dispatched in two consecutive ticks
+    std::atomic<uint64_t> m_cntSkips{0};        // sequences never dispatched (controller ran ahead)
+    std::atomic<uint64_t> m_cntLateCommands{0}; // new command whose frame tag is older than the previous tick
+    std::atomic<uint64_t> m_cntIncomplete{0};   // ticks whose previous dispatch did not get every reply
 };

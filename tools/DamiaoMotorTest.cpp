@@ -12,7 +12,7 @@
 
 #include "damiao_frame_utils.h"
 #include "common/Config.h"
-#include "mercury_shm.h"
+#include <mercury_shm.h>
 #include "motor/CAN.h"
 #include "motor/Motor.h"
 #include "motor/CanBus.h"

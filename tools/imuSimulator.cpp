@@ -125,7 +125,7 @@ static constexpr int TOTAL_FLOATS = NUM_CAN_FRAMES * FLOATS_PER_FRAME;
 static constexpr int CAN_FRAME_SIZE = 13;
 
 // Default streaming frequency [1]
-static constexpr int DEFAULT_FREQ_HZ = 250;
+static constexpr int DEFAULT_FREQ_HZ = 500;  // LPMS-IG1 streaming rate on can1 (1500 frames/s)
 
 // Inter-frame delay: 250us between messages [7]
 // "std::this_thread::sleep_for(250us)" [7]
@@ -497,8 +497,19 @@ public:
         auto startTime = std::chrono::steady_clock::now();
         float values[TOTAL_FLOATS] = {0};
 
+        // Absolute pacing: each cycle starts on its own deadline, so sleep
+        // overshoot (100 us and more on a VM) does not accumulate into a lower
+        // rate. A cycle that finishes past its next deadline re-bases to now
+        // instead of bursting to catch up.
+        struct timespec nextTs;
+        clock_gettime(CLOCK_MONOTONIC, &nextTs);
+        const int64_t cyclePeriodNs = static_cast<int64_t>(cyclePeriodUs_) * 1000;
+        auto addNs = [](struct timespec &t, int64_t ns) {
+            t.tv_nsec += ns;
+            while (t.tv_nsec >= 1'000'000'000L) { t.tv_nsec -= 1'000'000'000L; t.tv_sec++; }
+        };
+
         while (running_) {
-            auto cycleStart = std::chrono::steady_clock::now();
 
             if (!replayCycles_.empty()) {
                 // Replay one captured cycle verbatim, looping over the file.
@@ -544,17 +555,15 @@ public:
                        values[0], values[1], values[2], values[3], values[4], values[5]);
             }
 
-            // Sleep until next cycle
-            auto cycleEnd = std::chrono::steady_clock::now();
-            auto cycleElapsed = std::chrono::duration_cast<
-                std::chrono::microseconds>(cycleEnd - cycleStart).count();
-            int64_t sleepUs = cyclePeriodUs_ - cycleElapsed;
-
-            if (sleepUs > 0) {
-                struct timespec ts;
-                ts.tv_sec = 0;
-                ts.tv_nsec = sleepUs * 1000;
-                clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, nullptr);
+            // Sleep until the next cycle's absolute deadline.
+            addNs(nextTs, cyclePeriodNs);
+            struct timespec nowTs;
+            clock_gettime(CLOCK_MONOTONIC, &nowTs);
+            const int64_t behindNs = (nowTs.tv_sec - nextTs.tv_sec) * 1'000'000'000L + (nowTs.tv_nsec - nextTs.tv_nsec);
+            if (behindNs >= 0) {
+                nextTs = nowTs;  // late by a full cycle or more: re-base, do not burst
+            } else {
+                while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &nextTs, nullptr) == EINTR && running_) {}
             }
         }
 

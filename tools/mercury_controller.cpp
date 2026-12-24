@@ -1,9 +1,12 @@
 /**
  * @file mercury_controller.cpp
- * @brief Whole-body controller test: reads the three source blocks (v7 layout)
+ * @brief Whole-body controller test: reads the three source blocks (layout v8)
  *
  * Reads imu_stage, motor_group_a_stage and motor_group_b_stage directly, the
  * way the real controller does, and measures per-source age and staleness.
+ * Free-running at -freq (no grid, no wait on the tick counter); each command
+ * carries the tick counter it saw as frame_tick_seq, and the report shows the
+ * ticks seen and the legs' applied sequence and replies mask (v8 fields).
  *
  * Usage:
  *   ./mercury_controller [-freq 200] [-dur 10] [-joints 10]
@@ -11,7 +14,7 @@
  *   -dur 0 means run forever (until SIGINT/SIGTERM).
  */
 
-#include "../include/mercury_shm.h"
+#include <mercury_shm.h>
 
 #include <cmath>
 #include <csignal>
@@ -155,8 +158,8 @@ public:
             layout_->motor_can_ids[i] = static_cast<uint16_t>(i + 1);
         }
 
-        printf("Controller initialized: %u joints @ %u Hz (v7 layout)\n",
-               num_joints, control_freq);
+        printf("Controller initialized: %u joints @ %u Hz (layout v%u)\n",
+               num_joints, control_freq, SHM_VERSION);
         printf("SHM layout size: %zu bytes\n", sizeof(SharedMemoryLayout));
         printf("  ImuStageData:        %zu bytes\n", sizeof(ImuStageData));
         printf("  MotorGroupStageData: %zu bytes\n", sizeof(MotorGroupStageData));
@@ -207,6 +210,10 @@ public:
                 cmd.jtorque_cmd[j] = 0.0;
             }
             cmd.sequence = iteration;
+            // v8: tag the command with the frame (tick) it was computed from
+            uint32_t tick = layout_->leg_tick_seq.load(std::memory_order_acquire);
+            if (tick != last_tick_) { ticks_seen_++; last_tick_ = tick; }
+            cmd.frame_tick_seq = tick;
 
             // ---- Timed SHM Write (command) ----
             uint64_t write_start = get_monotonic_ns();
@@ -289,7 +296,7 @@ public:
 
         printf("\n");
         printf("============================================================\n");
-        printf("  CONTROLLER TIMING REPORT (v7 layout)\n");
+        printf("  CONTROLLER TIMING REPORT (layout v%u)\n", SHM_VERSION);
         printf("============================================================\n");
         printf("  Total iterations:     %lu\n", iteration);
         printf("  Effective frequency:  %.1f Hz\n",
@@ -326,6 +333,9 @@ public:
         printf("    Joint 0 pos:     %.4f rad\n", grpA.joint_jpos[0]);
         printf("    Joint %d pos:     %.4f rad  (from Grp B)\n", MOTORS_PER_GROUP, grpB.joint_jpos[0]);
         printf("    foot contact:    L %u  R %u\n", grpA.foot_contact, grpB.foot_contact);
+        printf("    leg ticks seen:  %lu (counter now %u)\n", ticks_seen_, layout_->leg_tick_seq.load(std::memory_order_acquire));
+        printf("    applied seq:     L %lu  R %lu   replies mask: L 0x%02x  R 0x%02x\n",
+               grpA.cmd_sequence_applied, grpB.cmd_sequence_applied, grpA.replies_mask, grpB.replies_mask);
         printf("    IMU ts age:      %.1f us\n",
                (get_monotonic_ns() - imu.timestamp_ns) / 1000.0);
         printf("    Grp A ts age:    %.1f us\n",
@@ -358,6 +368,8 @@ private:
     TimingStats write_stats_, read_stats_, cycle_stats_;
     TimingStats imu_age_stats_, grpA_age_stats_, grpB_age_stats_;
     WakeLatency wake_latency_;
+    uint32_t last_tick_ = 0;
+    uint64_t ticks_seen_ = 0;
 };
 
 int main(int argc, char* argv[]) {

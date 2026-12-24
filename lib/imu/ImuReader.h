@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../../include/mercury_shm.h"
+#include <mercury_shm.h>
 #include "motor/CanTransport.h"
 #include <atomic>
 #include <cstdint>
@@ -17,7 +17,7 @@
  * and unpacks two IEEE-754 float32 values per 8-byte payload.
  *
  * Device configuration as captured from the robot's IMU (test/LPMS_IG2.csv,
- * 2026-12-12): 3 frames per cycle, 0x515 0x516 0x517 in that order, 250 Hz,
+ * 2026-12-12): 3 frames per cycle, 0x515 0x516 0x517 in that order, 500 Hz since 2026-12-23 (250 Hz before),
  * channels Angular Velocity (3) then Linear Acceleration (3), two IEEE-754
  * float32 values per 8-byte frame:
  *   +0  (0x515)  gyro X   gyro Y
@@ -68,7 +68,7 @@ private:
 
     uint32_t m_baseId{0x515};
     int m_numFrames{3};
-    double m_rateHz{250.0};
+    double m_rateHz{500.0};
     std::unique_ptr<CanTransport> m_transport;
 
     // Thread

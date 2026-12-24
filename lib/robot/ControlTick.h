@@ -7,12 +7,18 @@
  * the controller reads both legs' samples from the same tick and the motor bus
  * sees one deterministic burst per period (left leg, then right leg).
  *
- * Policy (change one-tick-leg-control-canfd, design D10 to D12):
+ * Policy (changes one-tick-leg-control-canfd and leg-tick-controller-sync):
+ *  - wakes lie on grid points of CLOCK_MONOTONIC, whole multiples of the
+ *    period, so the phase is set by the clock, not by when the thread started,
+ *    and a peer that uses the same grid (the controller) holds a fixed phase;
  *  - a tick that starts a full period or more late skips the missed slot and
- *    re-bases from now: one late burst, never two back to back; counted;
+ *    re-bases to the next grid point: one late burst, never two back to back;
+ *    counted;
  *  - once per tick the motor bus is checked and a bus-off faults every member;
- *  - the rate is compared once with the controller's published rate and a
- *    mismatch is logged, not refused.
+ *  - after the last member stepped, an optional epilogue runs with the grid
+ *    time (the robot uses it to signal the controller through shared memory);
+ *  - the rate is compared with the controller's published rate at attach and a
+ *    mismatch is an error that members must treat as "do not enable".
  */
 #include <atomic>
 #include <cstdint>
@@ -28,10 +34,16 @@ public:
     virtual std::string getName() const = 0;
     /** Run queued message handlers (non-blocking). Called before tickStep(). */
     virtual void tickDrainMessages() = 0;
-    /** One control step. tickStartNs is the tick's wake time. Returns false when skipped (paused). */
+    /** One control step. tickStartNs is the tick's scheduled grid time (a multiple of the period). Returns false when skipped (paused). */
     virtual bool tickStep(uint64_t tickStartNs) = 0;
     /** The motor bus the member drives reported bus-off. */
     virtual void onMotorBusFault() = 0;
+    /**
+     * Result of ControlTick::checkRate(): `refused` is true when the peer's
+     * published rate differs from the tick's. A refused member must not enable
+     * its actuators until a later check passes; observation continues.
+     */
+    virtual void onRateCheck(bool refused, uint32_t tickHz, uint32_t peerHz) { (void)refused; (void)tickHz; (void)peerHz; }
 };
 
 class ControlTick {
@@ -52,8 +64,18 @@ public:
     void add(ControlTickMember &m);
     /** Predicate polled once per tick; true means the motor bus is off. */
     void setBusMonitor(std::function<bool()> busOff) { m_busOff = std::move(busOff); }
-    /** Log once if `peerHz` differs from this tick's rate. */
-    void checkRate(uint32_t peerHz, const char *peerName);
+    /**
+     * Called once per tick after the last member stepped, before the overrun
+     * check, with the tick's grid time. Set before start(); not while running.
+     */
+    void setTickEpilogue(std::function<void(uint64_t gridNs)> epilogue) { m_epilogue = std::move(epilogue); }
+    /**
+     * Compare `peerHz` with this tick's rate and tell every member the result
+     * (ControlTickMember::onRateCheck). A mismatch is logged as an error once
+     * per attach (reset by stop()). Returns true when the rates agree.
+     * `peerHz` 0 (no peer) counts as agreement.
+     */
+    bool checkRate(uint32_t peerHz, const char *peerName);
 
     void start();
     void stop();
@@ -75,11 +97,12 @@ private:
     std::vector<ControlTickMember *> m_members;
     std::vector<std::atomic<uint32_t>> m_durationsUs;  // sized in start()
     std::function<bool()> m_busOff;
+    std::function<void(uint64_t)> m_epilogue;
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_busWasOff{false};
     pthread_t m_thread{};
     bool m_threadStarted = false;
-    bool m_rateWarned = false;
+    bool m_rateLogged = false;
 
     mutable std::mutex m_statsMutex;
     Stats m_stats;

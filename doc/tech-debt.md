@@ -17,7 +17,7 @@ which one a given array follows.
 |---|---|---|
 | Hardware motor IDs (CAN) | **Right leg first**: R 1-5, then L 6-10, proximal to distal | current robot spec |
 | DracoBip controller arrays (`jpos`, `jvel`, `torque`, `jtorque_cmd`, ...) | **Left leg first**: index 0-4 = lHipYaw..lAnkle, 5-9 = rHipYaw..rAnkle | `IJRR_WBLC_DracoBip/RobotSystems/DracoBip/DracoBip_Definition.h` |
-| Kuavo SHM (`mercury_shm.h`) | Left group first, `MOTORS_PER_GROUP = 6`, `NUM_ACT_JOINT = 12` | `include/mercury_shm.h:31`, `src/Robot.cpp:250` |
+| Kuavo SHM (`mercury_shm.h`) | Left group first, `MOTORS_PER_GROUP = 6`, `NUM_ACT_JOINT = 12` | `mercury_shm.h:31` (then `include/`, since 2026-12-23 fetched from Controller_Bip), `src/Robot.cpp:250` |
 | Kuavo motor config and leg subsystem | **Assumes left leg first**: `base_id: 1`, `device_ids [1..6]` = left, `base_id: 7` = right; `Legged.cpp:26` sets the SHM group offset from `baseId == 1` | `config/config.yaml` `motor.legs`, `src/subsystems/Legged.cpp:20-38` |
 
 Within a leg all three agree on proximal to distal: hip yaw, hip roll, hip pitch, knee, ankle
@@ -159,6 +159,13 @@ not fit.
    datasheet, when the board arrives. The motor half is resolved: the fitted Damiao motors have run at a
    5 Mbit/s data phase (confirmed 2026-12-22); `can_br` is set per motor with Damiao's PC tool before the
    first hardware run.
+
+**2026-12-23, change `leg-tick-controller-sync`:** the configuration-only fallback of the archived design
+(D13: `can.buses[0].fd false` and `control.leg_hz 200` on the same wiring) is retired. The controller
+publishes its compile-time 400 Hz and the legs refuse to enable on a rate mismatch, so CAN FD at 400 Hz
+on `can0` is required, not preferred. If the bench items above show the 5 Mbit/s data phase is not viable,
+the remedy is a controller rebuild at a lower rate together with `control.leg_hz`, not a config edit. The
+IMU moves to 500 Hz on `can1` (1500 frames/s, 17 to 20 % load, 6 to 12 % of CPU 3 in SPI1 rounds).
 
 **Software work the option implied, all implemented 2026-12-22 (kept as the record of what changed).**
 

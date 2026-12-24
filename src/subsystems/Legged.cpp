@@ -1,5 +1,6 @@
 #include "Legged.h"
-#include "../../include/mercury_shm.h"
+#include <mercury_shm.h>
+#include <cstring>
 #include "Eigen/Core"
 #include "common/Config.h"
 #include "ds/DriverStation.h"
@@ -119,59 +120,50 @@ void Legged::controllerPeriodic() {
     }
 #endif
 
-    // Gate actuation on isEnabled().  Observation (motor feedback staging
-    // below) always runs so the staging block heartbeat keeps the leg observable and clears
-    // staleness even while the leg is disabled.
+    // Order (leg-tick-controller-sync D5): read the command and decide whether it
+    // will be dispatched, sample the motors, publish the frame, then dispatch.
+    // The frame holds the replies to the previous tick's commands and the
+    // sequence this tick is about to dispatch, and it reaches the controller
+    // before the bus work starts; nothing in it depends on this tick's dispatch.
+    mercury::Command cmd{};
+    bool dispatchThisTick = false;
     if (isEnabled()) {
-        // Read Mercury_Command from SHM double buffer (lock-free)
         uint32_t cmd_idx = shm->cmd_write_idx.load(std::memory_order_acquire);
         if (cmd_idx > 1) {
             SPDLOG_WARN("[{}] controllerPeriodic: invalid cmd_write_idx ({}), disabling motors.",
                         getName(), cmd_idx);
             disableAllMotorsOnce(CMD_WRITE_IDX_INVALID);
         } else {
-            const mercury::Command& cmd = shm->cmd_buffers[cmd_idx];
-
-            // Check command freshness (guard unsigned underflow when
-            // cmd.timestamp_ns is slightly ahead of the captured now_ns)
+            std::memcpy(&cmd, &shm->cmd_buffers[cmd_idx], sizeof(cmd));
+            // Command freshness (guard unsigned underflow when cmd.timestamp_ns is
+            // slightly ahead of the captured now_ns)
             uint64_t cmd_age_ns = (cmd.timestamp_ns > 0 && cmd.timestamp_ns <= now_ns)
                                 ? (now_ns - cmd.timestamp_ns) : 0;
             if (cmd.timestamp_ns > 0 && cmd_age_ns > COMMAND_STALE_THRESHOLD_NS) {
                 SPDLOG_WARN("[{}] controllerPeriodic: command stale ({}ms), skipping MIT dispatch.",
                             getName(), cmd_age_ns / 1'000'000ULL);
-            } else {
-                // Dispatch MIT commands to motors
-                size_t dispatched = 0;
-                for (size_t i = 0; i < motors.size(); i++) {
-                    int j = m_groupOffset + static_cast<int>(i);
-
-                    // Bounds check: j must be within NUM_ACT_JOINT
-                    if (j < 0 || j >= mercury::NUM_ACT_JOINT) {
-                        SPDLOG_ERROR("[{}] controllerPeriodic: joint index {} out of range [0,{}), skipping.",
-                                     getName(), j, mercury::NUM_ACT_JOINT);
-                        continue;
-                    }
-
-                    // 4.6: Check enabled field — skip MIT dispatch if motor not enabled
-                    // Controllers write 1 (boolean true) for enabled, 0 for disabled.
-                    if (!cmd.enabled[j]) {
-                        continue;
-                    }
-
-                    // 4.5: Extract per-joint command
-                    // 4.7: Construct MITParam and call setMitControl
-                    MITParam mit;
-                    mit.kp  = cmd.kp[j];
-                    mit.kd  = cmd.kd[j];
-                    mit.q   = cmd.jpos_cmd[j];
-                    mit.dq  = cmd.jvel_cmd[j];
-                    mit.tau = cmd.jtorque_cmd[j];
-
-                    motors[i]->setMitControl(mit);
-                    dispatched++;
-                }
+            } else if (cmd.timestamp_ns > 0) {
+                dispatchThisTick = true;
             }
         }
+    }
+    // Pipeline counters (D9). The header counter at this point is the previous
+    // tick's value (its epilogue incremented it), so a fresh command carries
+    // that value as its frame tag; an older tag means the controller computed
+    // it from an earlier frame.
+    uint64_t appliedSeq = 0;
+    if (dispatchThisTick) {
+        appliedSeq = cmd.sequence;
+        const uint32_t tickNow = shm->leg_tick_seq.load(std::memory_order_acquire);
+        if (m_lastAppliedSeq != 0 && cmd.sequence == m_lastAppliedSeq) {
+            m_cntRepeats.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            if (m_lastAppliedSeq != 0 && cmd.sequence > m_lastAppliedSeq + 1)
+                m_cntSkips.fetch_add(cmd.sequence - m_lastAppliedSeq - 1, std::memory_order_relaxed);
+            if (tickNow != 0 && cmd.frame_tick_seq < tickNow)
+                m_cntLateCommands.fetch_add(1, std::memory_order_relaxed);
+        }
+        m_appliedSeqSeen.store(cmd.sequence, std::memory_order_relaxed);
     }
 
     // 4.8: Aggregate motor feedback into MotorGroupStageData
@@ -180,13 +172,12 @@ void Legged::controllerPeriodic() {
     if (staging) {
         mercury::MotorGroupStageData stageData{};
         static constexpr uint64_t MOTOR_RESPONSIVE_TIMEOUT_NS = 100'000'000ULL;
-
+        uint8_t replies = 0;
         for (size_t i = 0; i < motors.size(); i++) {
             stageData.joint_jpos[i]  = motors[i]->getPosition();
             stageData.joint_jvel[i]  = motors[i]->getVelocity();
             stageData.jtorque[i]     = motors[i]->getTorque();
             stageData.motor_status[i] = static_cast<uint8_t>(motors[i]->getState());
-
             uint64_t lastUpdate = motors[i]->getLastUpdateTime();
             // Guard against unsigned underflow: if lastUpdate > now_ns the
             // motor callback fired after we sampled cp_start — treat as
@@ -195,30 +186,78 @@ void Legged::controllerPeriodic() {
                             ? (now_ns - lastUpdate) : 0;
             bool responsive = (lastUpdate != 0) && (age_ns < MOTOR_RESPONSIVE_TIMEOUT_NS);
             m_motorResponsive[i] = responsive;
+            // D6: replied since the previous tick's dispatch
+            if (m_lastDispatchNs != 0 && lastUpdate > m_lastDispatchNs && i < 8) replies |= static_cast<uint8_t>(1u << i);
         }
-
-        // Embed timing into staging data (lock-free, no MQTT): this leg's own
-        // step duration, and the interval between tick starts (the tick's wake
-        // time when driven by a ControlTick, our own start otherwise).
-        uint64_t cp_end = mercury::get_monotonic_ns();
-        stageData.controller_duration_us = static_cast<uint32_t>((cp_end - cp_start) / 1000ULL);
+        if (m_lastDispatchMask != 0 && (replies & m_lastDispatchMask) != m_lastDispatchMask)
+            m_cntIncomplete.fetch_add(1, std::memory_order_relaxed);
+        stageData.replies_mask = replies;
+        stageData.cmd_sequence_applied = appliedSeq;
+        // Embed timing into staging data (lock-free, no MQTT): this leg's whole
+        // step duration (read, sample, publish, dispatch) as measured at the
+        // end of the previous tick, since the publish precedes the dispatch,
+        // and the interval between tick starts (the tick's grid time when
+        // driven by a ControlTick, our own start otherwise).
+        stageData.controller_duration_us = m_lastStepDurationUs;
         const uint64_t tick_now  = tickStartNs() != 0 ? tickStartNs() : cp_start;
         const uint64_t tick_prev = tickStartNs() != 0 ? prevTickStartNs() : m_lastControllerStartNs;
         stageData.controller_interval_us = (tick_prev != 0 && tick_now >= tick_prev)
             ? static_cast<uint32_t>((tick_now - tick_prev) / 1000ULL) : 0;
         m_lastControllerStartNs = cp_start;
-
         // 4.9: Publish to staging buffer with current timestamp
         stageData.foot_contact = contact.load(std::memory_order_relaxed) ? 1 : 0;  // no sole sensor yet: stays 0
         stageData.timestamp_ns = now_ns;
         stageData.sequence = ++m_stageSequence;
         staging->publish(stageData);
     }
-    SPDLOG_DEBUG("[timing] {} controllerPeriodic duration_us={} interval_us={}",
-                 getName(),
-                 m_lastControllerStartNs != 0
-                     ? static_cast<uint32_t>((mercury::get_monotonic_ns() - cp_start) / 1000ULL) : 0,
-                 0);
+
+    // Dispatch. Observation above always runs so the staging block heartbeat
+    // keeps the leg observable and clears staleness even while the leg is disabled.
+    // The replies reference (D6) is the moment before the first command frame
+    // goes out: a motor that answers while the later frames are still being
+    // written has still answered this dispatch.
+    uint8_t dispatchedMask = 0;
+    const uint64_t dispatchStartNs = mercury::get_monotonic_ns();
+    if (dispatchThisTick) {
+        for (size_t i = 0; i < motors.size(); i++) {
+            int j = m_groupOffset + static_cast<int>(i);
+            // Bounds check: j must be within NUM_ACT_JOINT
+            if (j < 0 || j >= mercury::NUM_ACT_JOINT) {
+                SPDLOG_ERROR("[{}] controllerPeriodic: joint index {} out of range [0,{}), skipping.",
+                             getName(), j, mercury::NUM_ACT_JOINT);
+                continue;
+            }
+            // 4.6: Check enabled field — skip MIT dispatch if motor not enabled
+            // Controllers write 1 (boolean true) for enabled, 0 for disabled.
+            if (!cmd.enabled[j]) {
+                continue;
+            }
+            // 4.5: Extract per-joint command
+            // 4.7: Construct MITParam and call setMitControl
+            MITParam mit;
+            mit.kp  = cmd.kp[j];
+            mit.kd  = cmd.kd[j];
+            mit.q   = cmd.jpos_cmd[j];
+            mit.dq  = cmd.jvel_cmd[j];
+            mit.tau = cmd.jtorque_cmd[j];
+            motors[i]->setMitControl(mit);
+            if (i < 8) dispatchedMask |= static_cast<uint8_t>(1u << i);
+        }
+    }
+    if (dispatchedMask != 0) {
+        m_lastDispatchNs = dispatchStartNs;
+        m_lastDispatchMask = dispatchedMask;
+        m_lastAppliedSeq = cmd.sequence;
+    } else {
+        // no command went out this tick: the next tick has no exchange to judge
+        // and no previous sequence to compare with
+        m_lastDispatchNs = 0;
+        m_lastDispatchMask = 0;
+        m_lastAppliedSeq = 0;
+    }
+    // Whole-step duration for the next tick's staging block (see above).
+    m_lastStepDurationUs = static_cast<uint32_t>((mercury::get_monotonic_ns() - cp_start) / 1000ULL);
+    SPDLOG_DEBUG("[timing] {} controllerPeriodic duration_us={}", getName(), m_lastStepDurationUs);
 }
 
 void Legged::onMessage(std::shared_ptr<MESSAGE> message, TCallback callback) {
@@ -263,6 +302,18 @@ void Legged::onMotorBusFault() {
     // The ControlTick checked the shared motor bus once for this tick (design D10):
     // disable this leg once; recovery is an operator re-enable, as for every fault.
     disableAllMotorsOnce(CAN_BUS_OFF);
+}
+
+void Legged::onRateCheck(bool refused, uint32_t tickHz, uint32_t peerHz) {
+    // leg-tick-controller-sync D4: the controller's published rate must equal
+    // control.leg_hz, or the two grids are not the same grid. A mismatch keeps
+    // the leg from enabling; sampling and staging continue so the controller
+    // and the operator can still see the leg.
+    m_rateTickHz = tickHz;
+    m_ratePeerHz = peerHz;
+    m_rateRefusalLogged.store(false, std::memory_order_relaxed);
+    m_rateRefused.store(refused, std::memory_order_release);
+    if (refused && isEnabled()) setEnable(false);
 }
 
 void Legged::robotPeriodic() {
@@ -373,6 +424,14 @@ void Legged::reboot() {
 }
 
 void Legged::setEnable(bool _enable) {
+    if (_enable && m_rateRefused.load(std::memory_order_acquire)) {
+        if (!m_rateRefusalLogged.exchange(true)) {
+            SPDLOG_ERROR("[{}] enable refused: controller publishes {} Hz, control.leg_hz is {} Hz; "
+                         "motors stay disabled until the rates agree (restart with matching configuration)",
+                         getName(), m_ratePeerHz, m_rateTickHz);
+        }
+        return;
+    }
     if (_enable && !isEnabled()) {
         m_motorsFaultDisabled.store(false, std::memory_order_release);
         // Reset responsiveness tracking so the first controllerPeriodic()

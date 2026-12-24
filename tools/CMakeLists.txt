@@ -49,12 +49,12 @@ target_link_libraries(
 add_executable(
         mercury_controller
         mercury_controller.cpp
-        ../include/mercury_shm.h
 )
 
 target_link_libraries(
         mercury_controller
         PRIVATE
+        mercury_shm
         pthread
         rt
 )
@@ -79,12 +79,12 @@ target_link_libraries(
 add_executable(
         test_shm_lifecycle
         test_shm_lifecycle.cpp
-        ../include/mercury_shm.h
 )
 
 target_link_libraries(
         test_shm_lifecycle
         PRIVATE
+        mercury_shm
         pthread
         rt
 )

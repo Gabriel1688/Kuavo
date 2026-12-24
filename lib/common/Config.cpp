@@ -203,6 +203,8 @@ void Config::load(const std::string &yamlPath) {
                                          " is outside the accepted range 100..1000");
             }
         }
+        if (ctl["wake_controller"])
+            m_control.wakeController = ctl["wake_controller"].as<bool>();
     }
 
     // ---- Scheduling ----------------------------------------------------------

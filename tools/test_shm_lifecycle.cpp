@@ -16,7 +16,7 @@
  * directory as this test.
  */
 
-#include "../include/mercury_shm.h"
+#include <mercury_shm.h>
 
 #include <cerrno>
 #include <csignal>
@@ -187,6 +187,32 @@ static bool test_6_4(const char* producer_path) {
 
     uint64_t hb_before = shm->controller_heartbeat_ns.load(std::memory_order_acquire);
     ASSERT_TRUE(hb_before > 0, "heartbeat is non-zero");
+
+    // 3b. Layout v8: play the robot's tick epilogue three times (grid time, wake
+    //     time, counter, wake) and check that the producer's next command carries
+    //     the counter as its frame tag. The bench producer publishes its first
+    //     command 2 s after creating the segment, so wait for the loop first.
+    bool looping = false;
+    for (int i = 0; i < 400 && !looping; i++) {
+        if (shm->cmd_sequence.load(std::memory_order_acquire) > 0) looping = true;
+        else usleep(10'000);
+    }
+    ASSERT_TRUE(looping, "producer command loop started");
+    for (int k = 0; k < 3; k++) {
+        uint64_t t = get_monotonic_ns();
+        shm->leg_tick_ns.store(t, std::memory_order_relaxed);
+        shm->leg_wake_ns.store(t, std::memory_order_relaxed);
+        shm->leg_tick_seq.fetch_add(1, std::memory_order_release);
+        tick_wake(shm->leg_tick_seq);
+        usleep(20'000);
+    }
+    bool tagged = false;
+    for (int i = 0; i < 20 && !tagged; i++) {
+        uint32_t idx = shm->cmd_write_idx.load(std::memory_order_acquire);
+        if (idx <= 1 && shm->cmd_buffers[idx].frame_tick_seq == 3) tagged = true;
+        else usleep(5'000);
+    }
+    ASSERT_TRUE(tagged, "command frame_tick_seq follows leg_tick_seq (v8 tag)");
 
     // 4. Send SIGTERM (graceful shutdown)
     printf("  Sending SIGTERM to producer (pid=%d)...\n", pid);

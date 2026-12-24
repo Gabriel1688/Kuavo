@@ -3,7 +3,7 @@
 Status: proposal only, nothing implemented. First written 2026-12-23 against
 Kuavo kuavo_spi aa3cc95 and Controller_Bip mujoco-sim f203526; revised the
 same day after review and interview (decisions listed in section 13).
-Shared-memory layout v7 is live; this proposal needs v8.
+Shared-memory layout v7 was live when written; v8 landed on 2026-12-23 (Controller_Bip commits `e790b1a` and `720d761`, Kuavo change `leg-tick-controller-sync`).
 
 ## 1. Problem
 
@@ -266,9 +266,14 @@ Rejected after review:
 Struct sizes unchanged (64, 192 and 440); header offsets of every existing
 field unchanged; 24 bytes of the header gap remain free; `version` bumps to
 8 so a v7 peer refuses to pair. The header is owned by Controller_Bip from
-v8 on; Kuavo fetches it at build time from a pinned commit (CMake
-FetchContent, as it does yaml-cpp) instead of carrying a copy. The VM's
-Kuavo checkout is at v7, so two copies exist today, not three.
+v8 on; Kuavo fetches it at build time from a pinned commit instead of carrying
+a copy: one shallow `git fetch` of that commit and a checkout of the single
+file (`cmake/MercuryShmHeader.cmake`), about 9 MB, where a FetchContent clone
+of the repository would move its whole 66 MiB pack. Before v8 the Kuavo
+checkout held the only copy: Controller_Bip compiled against it through its
+`KUAVO_INCLUDE_DIR` build variable, so the ownership move created the file
+there and dropped that variable (Controller_Bip change
+`controller-leg-tick-sync`, commit `e790b1a`; the pin in Kuavo).
 
 ## 9. Failure modes
 
@@ -289,9 +294,9 @@ Kuavo checkout is at v7, so two copies exist today, not three.
 ## 10. Changes by file
 
 Kuavo
-- CMakeLists.txt: fetch `mercury_shm.h` from Controller_Bip at a pinned commit; delete include/mercury_shm.h.
+- CMakeLists.txt, cmake/MercuryShmHeader.cmake: fetch `mercury_shm.h` from Controller_Bip at a pinned commit; delete include/mercury_shm.h.
 - lib/robot/ControlTick.{h,cpp}: grid-aligned `next`, grid re-base, `setTickEpilogue`.
-- src/subsystems/Legged.cpp: sample+publish before read+dispatch; write `cmd_sequence_applied` and `replies_mask`; pipeline and partial-exchange counters in the per-second log.
+- src/subsystems/Legged.cpp: read and judge the command, sample, publish, then dispatch; write `cmd_sequence_applied` and `replies_mask`; pipeline and partial-exchange counters in the per-second `[legs]` log.
 - src/Robot.cpp: install the epilogue (timestamps, counter, futex wake); rate mismatch becomes a refusal to enable.
 - config/config.yaml, lib/common/Config.*: `control.wake_controller`; `imu.rate_hz` 500; comment on `control.leg_hz`.
 - tools/imuSimulator.cpp, services/imu-simulator*: default 500 Hz.

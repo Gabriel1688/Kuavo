@@ -9,7 +9,7 @@ The `TimedRobot` default period is **20 ms (50 Hz)**, with inner control loops r
 
 ## Subsystem Inner Loop Threads
 
-Subsystem inner loops run at **200 Hz (5 ms)** [3]. The `Legged` subsystem uses `controllerPeriodic()` as its inner control loop at this rate, handling motor state queries, LQR computation, and MIT command dispatch [2]. Subsystem threads use **async FIFO message queues with `poll()`-based notification** to avoid blocking the main robot loop [2].
+Both `Legged` subsystems are members of one `ControlTick` thread (`legs`, SCHED_FIFO 90, CPU 2) at **400 Hz (2.5 ms)**, `control.leg_hz`. The tick wakes with `clock_nanosleep(TIMER_ABSTIME)` on grid points of `CLOCK_MONOTONIC` (whole multiples of the period) and re-bases to the next grid point after an overrun, so its phase is set by the clock. Per tick it checks the motor bus once, then steps the left leg and the right leg: each `controllerPeriodic()` validates the shared memory, reads the controller command and decides whether it will go out, samples its five motors and publishes its staging block (with `cmd_sequence_applied` and `replies_mask`, layout v8), then dispatches MIT frames on the CAN FD motor bus (`can0`). After both legs published, an epilogue installed by `Robot` writes the grid time and the wake time into the header (`leg_tick_ns`, `leg_wake_ns`, layout v8), increments `leg_tick_seq` and wakes the controller waiting on that word with a futex (`control.wake_controller`). A rate mismatch between `control.leg_hz` and the controller's published rate refuses to enable the legs (OpenSpec changes `one-tick-leg-control-canfd` and `leg-tick-controller-sync`, 2026-12-22/23).
 
 ## IMU Reader Thread
 
@@ -36,8 +36,8 @@ All motor and IMU state access is **mutex-protected** [3]. The architecture docu
 | Thread | Rate | Mechanism | Scheduling |
 |--------|:----:|-----------|------------|
 | Main Robot Loop | 50 Hz (20 ms) | `TimedRobot` Notifier timer [2] | Periodic |
-| Leg Subsystem (×2) | 200 Hz (5 ms) | `ControlledSubsystemBase` pthread [2] | `poll()`-based async FIFO |
-| IMU Reader | ~500 Hz | Dedicated pthread, epoll [2][4] | Blocking UDP + epoll |
+| Leg tick (both legs) | 400 Hz (2.5 ms), grid-aligned | `ControlTick` pthread, `clock_nanosleep` absolute; epilogue signals the controller (futex on `leg_tick_seq`) | SCHED_FIFO 90, CPU 2 |
+| IMU Reader | 500 Hz cycles (1500 frames/s on `can1`) | Dedicated pthread, SocketCAN | Blocking read |
 | UdpServer (×2) | Async | Singleton, callback-based [2][4] | Event-driven |
 | MqttClient | 50 Hz | libwebsockets event loop [3] | Periodic publish |
 | DriverStation | Event-driven | UDP receiver [4] | Event-driven |
@@ -99,7 +99,7 @@ Priority 99 ─── (kernel watchdog, migration)
 |--------|:-----:|:----------:|:--------:|
 | Leg Subsystems | 2 | 256 KB | 512 KB |
 | Composer | 1 | 256 KB | 256 KB |
-| IMU Reader | 1 | 128 KB | 128 KB |
+| IMU Reader | 500 Hz cycles (1500 frames/s on `can1`) | Dedicated pthread, SocketCAN | Blocking read |
 | Main Robot Loop | 1 | 512 KB | 512 KB |
 | UdpServer | 2 | 128 KB | 256 KB |
 | DriverStation | 1 | 128 KB | 128 KB |

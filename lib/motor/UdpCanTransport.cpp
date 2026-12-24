@@ -1,5 +1,5 @@
 #include "UdpCanTransport.h"
-#include "../../include/mercury_shm.h"
+#include <mercury_shm.h>
 #include "spdlog/spdlog.h"
 
 #include <arpa/inet.h>

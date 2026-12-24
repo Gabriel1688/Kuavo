@@ -9,7 +9,7 @@
 #include "ds/EventLoop.h"
 #include "ds/GenericHID.h"
 #include "ds/XboxController.h"
-#include "mercury_shm.h"
+#include <mercury_shm.h>
 #include "robot/TimedRobot.h"
 #include "spdlog/cfg/env.h"
 #include "spdlog/fmt/ostr.h"

@@ -68,7 +68,7 @@ public:
         ImuType type = ImuType::FLOAT;
         int baseId = 0x515;              // first CAN ID of the sequence
         int numFrames = 3;               // frames per measurement cycle
-        double rateHz = 250.0;           // measurement cycle rate
+        double rateHz = 500.0;           // measurement cycle rate (LPMS-IG1 at 500 Hz, alone on can1)
     };
 
     // --- Motor / Leg ----------------------------------------------------------
@@ -104,6 +104,7 @@ public:
     // --- Control -------------------------------------------------------------
     struct Control {
         int legHz = 400;               // leg control tick rate; both legs step once per tick
+        bool wakeController = true;    // tick epilogue wakes the controller waiting on the header's tick counter
         uint64_t legPeriodNs() const { return 1'000'000'000ULL / static_cast<uint64_t>(legHz); }
     };
     // --- Scheduling (CAN-over-SPI plan, section 6) -----------------------------

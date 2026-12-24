@@ -7,7 +7,7 @@
 # Environment variables:
 #   IMU_SIMULATOR       path to the IMU simulator binary
 #                       (default: /usr/local/bin/ImuSimulator)
-#   IMU_SIMULATOR_FREQ  streaming frequency in Hz (default: 250)
+#   IMU_SIMULATOR_FREQ  streaming frequency in Hz (default: 500)
 #   IMU_SIMULATOR_BASE  CAN base ID in hex (default: 0x515)
 #   IMU_SIMULATOR_LOCAL local UDP port to bind (default: 8891)
 #   IMU_SIMULATOR_REMOTE remote UDP port to send feedback to (default: 8890)
@@ -21,7 +21,7 @@
 set -e
 
 BIN="${IMU_SIMULATOR:-/usr/local/bin/ImuSimulator}"
-FREQ="${IMU_SIMULATOR_FREQ:-250}"
+FREQ="${IMU_SIMULATOR_FREQ:-500}"
 BASE="${IMU_SIMULATOR_BASE:-0x515}"
 LOCAL="${IMU_SIMULATOR_LOCAL:-8891}"
 REMOTE="${IMU_SIMULATOR_REMOTE:-8890}"

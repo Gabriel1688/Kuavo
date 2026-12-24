@@ -10,14 +10,14 @@ The robot's whole-body controller is `dracobip_service` from the `IJRR_WBLC_Drac
 
   ```bash
   cd ../IJRR_WBLC_DracoBip
-  cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDRACOBIP_BUILD_SIM=OFF -DKUAVO_INCLUDE_DIR=$PWD/../Kuavo/include
+  cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDRACOBIP_BUILD_SIM=OFF
   cmake --build build -j4
   sudo cmake --install build          # puts dracobip_service and shm_inspect in /usr/local/bin
   ```
 
-  DracoBip compiles against `Kuavo/include/mercury_shm.h` (layout v7); the header is the contract and lives here.
+  The shared-memory contract, `mercury_shm.h` (layout v8), is owned by that repository (`include/mercury_shm.h`). Kuavo has no copy: its configure step fetches the file at the commit pinned in `cmake/MercuryShmHeader.cmake` (`MERCURY_SHM_COMMIT`) with one shallow `git fetch` over SSH from `MERCURY_SHM_REPO`, so the build host needs network and key access to that repository once per build directory. A layout bump is a change of the pin. Development overrides: `-DMERCURY_SHM_REPO=/path/to/IJRR_WBLC_DracoBip` fetches from a local clone, `-DMERCURY_SHM_HEADER_DIR=/path` uses a file in place. The controller and the robot must be built from the same header: both refuse to pair across a `SHM_VERSION` mismatch.
 - **Motors at the CAN FD data rate.** All 10 motors share `can0` as CAN FD (1 Mbit/s arbitration, 5 Mbit/s data phase). Before the first hardware run set each motor's `can_br` register to that rate with Damiao's PC tool over USB-CAN; the robot never writes it. Fallback with the same wiring: `can.buses[0].fd: false` and `control.leg_hz: 200` in `config/config.yaml`, and `KUAVO_CAN_FD_IFACES=` (empty) for `can-interfaces.service`.
-- **Kuavo needs nothing from DracoBip.** Kuavo's own build fetches its dependencies (spdlog, Eigen, nlohmann json, libwebsockets, yaml-cpp) at configure time and has no simulator; it builds on a machine with no DynaCoRE install.
+- **Kuavo needs only the header from DracoBip.** Kuavo's own build fetches its dependencies (spdlog, Eigen, nlohmann json, libwebsockets, yaml-cpp) and the pinned `mercury_shm.h` at configure time and has no simulator; it builds on a machine with no DynaCoRE install.
 - **One producer only.** If the robot still has the retired Mercury producer installed, remove it before the next step, otherwise two processes fight over the segment:
 
   ```bash
@@ -105,7 +105,7 @@ The controller creates a POSIX shared memory object named:
 
 It publishes:
 - `magic` = `0x4D455243` ("MERC")
-- `version` = `7` (`SHM_VERSION` in `include/mercury_shm.h`)
+- `version` = `8` (`SHM_VERSION` in Controller_Bip's `include/mercury_shm.h`, fetched by Kuavo at the pinned commit)
 - `lifecycle_state` = `RUNNING`
 - `controller_heartbeat_ns` updated every control cycle
 
