@@ -15,8 +15,11 @@
  *    re-bases to the next grid point: one late burst, never two back to back;
  *    counted;
  *  - once per tick the motor bus is checked and a bus-off faults every member;
- *  - after the last member stepped, an optional epilogue runs with the grid
- *    time (the robot uses it to signal the controller through shared memory);
+ *  - every member steps (validate, read the command, sample, publish) before
+ *    any member dispatches; between the two phases an optional frame hook runs
+ *    with the grid time (the robot uses it to signal the controller through
+ *    shared memory), so the controller wakes on the published frame and not
+ *    after the bus work;
  *  - the rate is compared with the controller's published rate at attach and a
  *    mismatch is an error that members must treat as "do not enable".
  */
@@ -34,8 +37,10 @@ public:
     virtual std::string getName() const = 0;
     /** Run queued message handlers (non-blocking). Called before tickStep(). */
     virtual void tickDrainMessages() = 0;
-    /** One control step. tickStartNs is the tick's scheduled grid time (a multiple of the period). Returns false when skipped (paused). */
+    /** Publish phase of one control step: validate, read the command, sample, publish. tickStartNs is the tick's scheduled grid time (a multiple of the period). Returns false when skipped (paused). */
     virtual bool tickStep(uint64_t tickStartNs) = 0;
+    /** Dispatch phase: send the command decided in tickStep(). Runs after every member's tickStep() and the frame hook; not called when tickStep() returned false. */
+    virtual void tickDispatch() {}
     /** The motor bus the member drives reported bus-off. */
     virtual void onMotorBusFault() = 0;
     /**
@@ -65,10 +70,11 @@ public:
     /** Predicate polled once per tick; true means the motor bus is off. */
     void setBusMonitor(std::function<bool()> busOff) { m_busOff = std::move(busOff); }
     /**
-     * Called once per tick after the last member stepped, before the overrun
-     * check, with the tick's grid time. Set before start(); not while running.
+     * Called once per tick after the last member's tickStep() (every frame is
+     * published) and before the first member's tickDispatch(), with the tick's
+     * grid time. Set before start(); not while running.
      */
-    void setTickEpilogue(std::function<void(uint64_t gridNs)> epilogue) { m_epilogue = std::move(epilogue); }
+    void setFrameHook(std::function<void(uint64_t gridNs)> hook) { m_frameHook = std::move(hook); }
     /**
      * Compare `peerHz` with this tick's rate and tell every member the result
      * (ControlTickMember::onRateCheck). A mismatch is logged as an error once
@@ -84,7 +90,7 @@ public:
     uint64_t periodNs() const { return m_periodNs; }
     uint32_t rateHz() const { return static_cast<uint32_t>(1'000'000'000ULL / m_periodNs); }
     Stats stats() const;
-    /** Duration of member i's last step, microseconds. */
+    /** Duration of member i's last step, both phases, microseconds. */
     uint32_t lastDurationUs(size_t i) const;
 
 private:
@@ -96,8 +102,9 @@ private:
     uint64_t m_periodNs;
     std::vector<ControlTickMember *> m_members;
     std::vector<std::atomic<uint32_t>> m_durationsUs;  // sized in start()
+    std::vector<char> m_stepped;                        // member i's tickStep() returned true this tick; sized in start()
     std::function<bool()> m_busOff;
-    std::function<void(uint64_t)> m_epilogue;
+    std::function<void(uint64_t)> m_frameHook;
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_busWasOff{false};
     pthread_t m_thread{};

@@ -60,8 +60,8 @@ Only the tick advances the counter. The IMU reader never touches it
 | t (us)    | Core | Who         | Step |
 |-----------|------|-------------|------|
 | 0         | 2    | legs tick   | wake on grid point G(N) |
-| 0-60      | 2    | legs tick   | sample 10 motors (replies to tick N-1 are complete, see 7f.9), record the per-leg reply mask, publish left then right staging block; epilogue writes `leg_tick_ns = G(N)`, `leg_wake_ns = now`, increments `leg_tick_seq`, `FUTEX_WAKE` |
-| 60-150    | 2    | legs tick   | read Command written during tick N-1, dispatch 10 MIT frames on can0 |
+| 0-60      | 2    | legs tick   | read the Command written during tick N-1 (both legs), sample 10 motors (replies to tick N-1 are complete, see 7f.9), record the per-leg reply mask, publish left then right staging block; the frame hook writes `leg_tick_ns = G(N)`, `leg_wake_ns = now`, increments `leg_tick_seq`, `FUTEX_WAKE` |
+| 60-150    | 2    | legs tick   | dispatch 10 MIT frames on can0 (left, then right), after the hook |
 | offset    | 1    | controller  | wake on G(N) + offset (offset set from measurement, section 6) |
 | offset+10 | 1    | controller  | counter already advanced: no wait, read three blocks, check both leg sequences advanced |
 | ...       | 1    | controller  | estimator + WBC (cost on the Pi to be measured, section 6) |
@@ -112,10 +112,10 @@ validate, **sample, publish**, then read command, dispatch. Reasons:
 `controller_duration_us` keeps measuring the whole step in the new order;
 the field description moves with it.
 
-### 4.3 Epilogue and wake
+### 4.3 Frame hook and wake
 
-ControlTick gains `setTickEpilogue(fn(gridNs))` beside `setBusMonitor`.
-Robot installs a function that, after both legs have published:
+ControlTick gains `setFrameHook(fn(gridNs))` beside `setBusMonitor`. The tick runs two member phases, publish (`tickStep`) and dispatch (`tickDispatch`), and the hook runs between them (decision of 2026-12-24; the first build had it after the dispatch, see section 6).
+Robot installs a function that, after both legs have published and before either dispatches:
 
 1. stores `leg_tick_ns = G(N)` and `leg_wake_ns = now` (atomic 64-bit stores),
 2. increments `leg_tick_seq` (release order),
@@ -123,7 +123,7 @@ Robot installs a function that, after both legs have published:
    microseconds on core 2 per tick.
 
 ControlTick itself stays free of the shared-memory layout and
-`test_control_tick` is unchanged. The hook is behind
+`test_control_tick` section 7 checks the hook position. The hook is behind
 `control.wake_controller` (default true). The IMU reader, the main thread
 and the can-rx thread never touch the counter. A missing IMU sample does not
 delay the wake: the CAN schedule is the master clock and is not coupled to
@@ -218,11 +218,11 @@ hardware use one controller path.
 | Name | Default | Basis |
 |------|---------|-------|
 | period | 2.5 ms | `control_freq_hz` = 400 in the header; `control.leg_hz` must match |
-| offset | from measurement; 150 us as the first trial value | tick wake jitter + sample and publish time, both measured on the Pi (section 11, step 0) |
-| wait_cap | from measurement; 300 us as the first trial value | covers a tick late by one worst-case cyclictest max (~100 us) twice over |
+| offset | measured 2026-12-24 on the Pi: the wake (`leg_wake_ns - leg_tick_ns`) is at +247 to +450 us (median 298, p99 429) because it follows both legs' dispatch; at 150 us the controller waits in the futex every tick and reads at about +300 us. Decision 2026-12-24: the wake moved before the dispatch (frame hook between the publish and dispatch phases), offset stays 150 us; measured 2026-12-24 after the change over ten minutes: min 61, median 90, p99 126, max 144 us, controller phase 155 to 181 us, frame age at read median 123 us | tick wake jitter + sample and publish of both legs |
+| wait_cap | 300 us; with offset 150 the deadline (+450) equalled the max wake seen, 0 late frames in 60 s | covers a tick late by one worst-case cyclictest max (~100 us) twice over |
 | wake_controller | true | Kuavo config |
-| compute window | period - offset - wait - publish | about 2.2 ms at the trial offset |
-| slack after WBC | compute window - Pi per-tick cost | unknown until the Pi measurement |
+| compute window | period - frame arrival | about 2.2 ms: the frame is read at about +300 us |
+| slack after WBC | compute window - Pi per-tick cost | about 1.4 ms: controller compute mean 525 to 577 us, max 835 us (Pi, 2026-12-24) |
 
 Offset too small: the controller blocks inside `wait_cap`, which costs one
 futex wait plus the wake latency, tens of microseconds on the RT kernel,
@@ -295,9 +295,9 @@ there and dropped that variable (Controller_Bip change
 
 Kuavo
 - CMakeLists.txt, cmake/MercuryShmHeader.cmake: fetch `mercury_shm.h` from Controller_Bip at a pinned commit; delete include/mercury_shm.h.
-- lib/robot/ControlTick.{h,cpp}: grid-aligned `next`, grid re-base, `setTickEpilogue`.
-- src/subsystems/Legged.cpp: read and judge the command, sample, publish, then dispatch; write `cmd_sequence_applied` and `replies_mask`; pipeline and partial-exchange counters in the per-second `[legs]` log.
-- src/Robot.cpp: install the epilogue (timestamps, counter, futex wake); rate mismatch becomes a refusal to enable.
+- lib/robot/ControlTick.{h,cpp}: grid-aligned `next`, grid re-base, two member phases (`tickStep` publish, `tickDispatch` dispatch), `setFrameHook` between them.
+- src/subsystems/Legged.cpp: `controllerPeriodic` reads and judges the command, samples and publishes; `controllerDispatch` sends the MIT frames in the second phase; write `cmd_sequence_applied` and `replies_mask`; pipeline and partial-exchange counters in the per-second `[legs]` log.
+- src/Robot.cpp: install the frame hook (timestamps, counter, futex wake); rate mismatch becomes a refusal to enable.
 - config/config.yaml, lib/common/Config.*: `control.wake_controller`; `imu.rate_hz` 500; comment on `control.leg_hz`.
 - tools/imuSimulator.cpp, services/imu-simulator*: default 500 Hz.
 - tools/test_shm_lifecycle.cpp, tools/mercury_controller.cpp: follow v8.
@@ -377,7 +377,7 @@ On the Pi, hardware-free with the simulators installed there, 60 s runs:
    enable on mismatch; D13 retired, CAN FD required (4.4).
 3. IMU: 500 Hz on can1; integration gating recorded as tech debt (5.3).
 4. Step order: sample, publish, then dispatch; per-leg `replies_mask` (4.2).
-5. Wake owner: epilogue hook on ControlTick, installed by Robot; header
+5. Wake owner: frame hook on ControlTick (between the publish and dispatch phases since 2026-12-24), installed by Robot; header
    carries both G(N) and the wake time (4.3, 8).
 6. Header: owned by Controller_Bip, fetched pinned by Kuavo; layout v8 now (8).
 7. Verification: logic on the VM, timing on the Pi; offset and wait_cap

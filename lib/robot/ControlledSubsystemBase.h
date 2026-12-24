@@ -106,8 +106,9 @@ public:
      * No-op if the thread is already running.
      */
     /**
-     * Join a ControlTick: the tick calls tickDrainMessages() and tickStep()
-     * every period, in the order members were added; no thread of our own.
+     * Join a ControlTick: every period the tick calls tickDrainMessages() and
+     * tickStep() on each member in the order they were added, runs its frame
+     * hook, then calls tickDispatch() on each member; no thread of our own.
      */
     void attachTo(ControlTick &tick) {
         stopThread();
@@ -163,7 +164,9 @@ public:
     /**
      * Pauses the real-time control loop so callers can safely modify shared
      * state (e.g., unmap the shared memory backing the subsystem). Blocks until
-     * the current controllerPeriodic() call finishes or a short timeout expires.
+     * the current controllerPeriodic() or controllerDispatch() call finishes or
+     * a short timeout expires. A pause granted between the two phases of one
+     * tick skips that tick's dispatch.
      */
     void pause() {
         m_pauseRequested.store(true, std::memory_order_release);
@@ -205,6 +208,12 @@ public:
         m_inControllerPeriodic.store(false, std::memory_order_release);
         return true;
     }
+    void tickDispatch() override {
+        if (!m_ready.load(std::memory_order_acquire)) return;
+        m_inControllerPeriodic.store(true, std::memory_order_release);
+        if (!m_pauseRequested.load(std::memory_order_acquire)) controllerDispatch();
+        m_inControllerPeriodic.store(false, std::memory_order_release);
+    }
     void onMotorBusFault() override {}
     /** Wake time of the tick that is running (or last ran) this subsystem's step. */
     uint64_t tickStartNs() const { return m_tickStartNs; }
@@ -228,9 +237,15 @@ public:
     // units::second_t GetDt() const { return m_dt; }
 
     /**
-     * Runs periodic observer and controller update.
+     * Publish phase of one step: observe, read the command, sample, publish.
+     * Must not start the bus work; that belongs in controllerDispatch().
      */
     virtual void controllerPeriodic() = 0;
+    /**
+     * Dispatch phase of the same step, after every tick member has published
+     * and the tick's frame hook ran. Default: nothing.
+     */
+    virtual void controllerDispatch() {}
 
     virtual void onMessage(std::shared_ptr<MESSAGE> message, TCallback callback) = 0;
 
@@ -293,7 +308,7 @@ private:
             tickDrainMessages();
             // Always step so observation (feedback staging) continues while
             // disabled; the subclass gates actuation on isEnabled().
-            tickStep(t0);
+            if (tickStep(t0)) tickDispatch();
             next_wake_ns += period_ns;
             const uint64_t t1 = monotonic_ns();
             if (t1 >= next_wake_ns || t0 >= next_wake_ns) {

@@ -58,6 +58,10 @@ void Legged::reset(const Pose2d &initialPose) {
 void Legged::controllerPeriodic() {
     uint64_t cp_start = mercury::get_monotonic_ns();
     uint64_t now_ns = cp_start;
+    // Publish phase. Whatever happens below, the dispatch phase of this tick
+    // (controllerDispatch) only sends when m_pendingDispatch is set here.
+    m_stepStartNs = cp_start;
+    m_pendingDispatch = false;
 
     // Snapshot the SHM pointer into a local so it cannot change mid-function.
     // The atomic load ensures we see the nullptr written by setShmPointers()
@@ -121,11 +125,13 @@ void Legged::controllerPeriodic() {
 #endif
 
     // Order (leg-tick-controller-sync D5): read the command and decide whether it
-    // will be dispatched, sample the motors, publish the frame, then dispatch.
-    // The frame holds the replies to the previous tick's commands and the
-    // sequence this tick is about to dispatch, and it reaches the controller
-    // before the bus work starts; nothing in it depends on this tick's dispatch.
-    mercury::Command cmd{};
+    // will be dispatched, sample the motors, publish the frame. The dispatch is
+    // the second phase (controllerDispatch), which the tick runs after both legs
+    // have published and after its frame hook has woken the controller. The
+    // frame holds the replies to the previous tick's commands and the sequence
+    // this tick is about to dispatch; nothing in it depends on this tick's dispatch.
+    mercury::Command &cmd = m_pendingCmd;
+    cmd = mercury::Command{};
     bool dispatchThisTick = false;
     if (isEnabled()) {
         uint32_t cmd_idx = shm->cmd_write_idx.load(std::memory_order_acquire);
@@ -148,7 +154,7 @@ void Legged::controllerPeriodic() {
         }
     }
     // Pipeline counters (D9). The header counter at this point is the previous
-    // tick's value (its epilogue incremented it), so a fresh command carries
+    // tick's value (its frame hook incremented it), so a fresh command carries
     // that value as its frame tag; an older tag means the controller computed
     // it from an earlier frame.
     uint64_t appliedSeq = 0;
@@ -194,8 +200,8 @@ void Legged::controllerPeriodic() {
         stageData.replies_mask = replies;
         stageData.cmd_sequence_applied = appliedSeq;
         // Embed timing into staging data (lock-free, no MQTT): this leg's whole
-        // step duration (read, sample, publish, dispatch) as measured at the
-        // end of the previous tick, since the publish precedes the dispatch,
+        // step duration (publish phase to end of dispatch phase) as measured at
+        // the end of the previous tick, since the publish precedes the dispatch,
         // and the interval between tick starts (the tick's grid time when
         // driven by a ControlTick, our own start otherwise).
         stageData.controller_duration_us = m_lastStepDurationUs;
@@ -210,12 +216,20 @@ void Legged::controllerPeriodic() {
         stageData.sequence = ++m_stageSequence;
         staging->publish(stageData);
     }
+    m_pendingDispatch = dispatchThisTick;
+}
 
-    // Dispatch. Observation above always runs so the staging block heartbeat
-    // keeps the leg observable and clears staleness even while the leg is disabled.
+void Legged::controllerDispatch() {
+    // Dispatch phase. The publish phase always runs so the staging block heartbeat
+    // keeps the leg observable and clears staleness even while the leg is disabled;
+    // this phase only sends. The enable state is re-read: a disable between the
+    // two phases (bus fault, operator) must not be followed by command frames.
     // The replies reference (D6) is the moment before the first command frame
     // goes out: a motor that answers while the later frames are still being
     // written has still answered this dispatch.
+    const mercury::Command &cmd = m_pendingCmd;
+    const bool dispatchThisTick = m_pendingDispatch && isEnabled();
+    m_pendingDispatch = false;
     uint8_t dispatchedMask = 0;
     const uint64_t dispatchStartNs = mercury::get_monotonic_ns();
     if (dispatchThisTick) {
@@ -223,7 +237,7 @@ void Legged::controllerPeriodic() {
             int j = m_groupOffset + static_cast<int>(i);
             // Bounds check: j must be within NUM_ACT_JOINT
             if (j < 0 || j >= mercury::NUM_ACT_JOINT) {
-                SPDLOG_ERROR("[{}] controllerPeriodic: joint index {} out of range [0,{}), skipping.",
+                SPDLOG_ERROR("[{}] controllerDispatch: joint index {} out of range [0,{}), skipping.",
                              getName(), j, mercury::NUM_ACT_JOINT);
                 continue;
             }
@@ -255,9 +269,10 @@ void Legged::controllerPeriodic() {
         m_lastDispatchMask = 0;
         m_lastAppliedSeq = 0;
     }
-    // Whole-step duration for the next tick's staging block (see above).
-    m_lastStepDurationUs = static_cast<uint32_t>((mercury::get_monotonic_ns() - cp_start) / 1000ULL);
-    SPDLOG_DEBUG("[timing] {} controllerPeriodic duration_us={}", getName(), m_lastStepDurationUs);
+    // Whole-step duration (publish phase, the other leg's publish phase and the
+    // frame hook in between, dispatch phase) for the next tick's staging block.
+    m_lastStepDurationUs = static_cast<uint32_t>((mercury::get_monotonic_ns() - m_stepStartNs) / 1000ULL);
+    SPDLOG_DEBUG("[timing] {} step duration_us={}", getName(), m_lastStepDurationUs);
 }
 
 void Legged::onMessage(std::shared_ptr<MESSAGE> message, TCallback callback) {
@@ -321,15 +336,8 @@ void Legged::robotPeriodic() {
     // Motor control (setMitControl, getMotorStatus) moved to controllerPeriodic() at 200Hz.
     SPDLOG_TRACE("[{}] Leg robotPeriodic is called.", baseId == 1 ? "Left" : "Right");
 
-    // 7.2-7.3: Parameter query round-robin at 10Hz (every 10th call)
-    if (m_paramQueryCycle % 10 == 0) {
-        size_t motor_idx = (m_paramQueryCycle / 10) % motors.size();
-        if (motor_idx < motors.size()) {
-            // Query bus voltage (RID for voltage varies by motor firmware; using a common one)
-            motors[motor_idx]->getRegParam(21);  // RID 21 = PMAX (example; adjust per Damiao spec)
-        }
-    }
-    m_paramQueryCycle++;
+    // No motor I/O here since 2026-12-24: the 10 Hz register query (RID 21) was
+    // removed, see Robot::robotPeriodic.
 }
 //TODO:: get reference documents for control command of subsystem via the gamepad?
 void Legged::disabledInit() {

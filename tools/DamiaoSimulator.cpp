@@ -143,6 +143,12 @@ static uint32_t bytes_to_uint32(const uint8_t* bytes) {
     return v;
 }
 
+// Per-frame hex print (-v). Off by default since 2026-12-24: at 4000 frames/s
+// per simulator the print saturated journald (25 % of a core, 165k messages
+// suppressed per 30 s) and the simulator blocked on its stdout pipe, which
+// showed up in Kuavo as bursts of incomplete exchanges.
+static bool g_printFrames = false;
+
 static bool is_int_param(int rid) {
     return (7 <= rid && rid <= 10) || (13 <= rid && rid <= 16) ||
            (35 <= rid && rid <= 36);
@@ -453,7 +459,9 @@ private:
         if (result.canId == 0x7FF) {
             result.motor = findMotorByParamData(data);
             if (!result.motor) {
-                SPDLOG_ERROR("Param cmd: motor ID 0x{} not found", data[0] | (data[1] << 8));
+                // On a shared bus the 0x7FF broadcast also carries the other simulator's
+                // motor ids: not an error, and not worth a journal line per frame.
+                if (g_printFrames) SPDLOG_DEBUG("Param cmd: motor ID 0x{} not found (not one of ours)", data[0] | (data[1] << 8));
                 return result;
             }
             if (data[2] == 0x33)      result.type = CommandType::QUERY_PARAM;
@@ -493,7 +501,8 @@ private:
         ParsedCommand parsed = identifyCommand(msg, len);
 
         if (!parsed.motor) {
-            std::cerr << "  No motor found for CAN ID 0x"
+            // Frames for the other simulator's motors (shared bus, 0x7FF broadcast): silent unless -v.
+            if (g_printFrames) std::cerr << "  No motor found for CAN ID 0x"
                       << std::hex << parsed.canId << std::dec << std::endl;
             return;
         }
@@ -561,7 +570,7 @@ private:
                 return;
         }
 
-        SPDLOG_INFO("{}", cmdLog.str());
+        if (g_printFrames) SPDLOG_INFO("{}", cmdLog.str());
 
         // Send motor feedback frame [2]
         sendFeedback(motor);
@@ -660,8 +669,8 @@ private:
         out << std::fixed << std::setprecision(6)
             << ", " << op << " RID=" << static_cast<int>(rid)
             << " val=" << trunc6(value);
-        SPDLOG_INFO("{}", out.str());
-        std::cout << out.str() << std::endl;
+        if (g_printFrames) SPDLOG_INFO("{}", out.str());
+        if (g_printFrames) std::cout << out.str() << std::endl;
 
         // Build response [3]
         std::array<uint8_t, CAN_FRAME_SIZE> resp = {};
@@ -790,6 +799,7 @@ private:
                 << std::setw(2) << std::setfill('0')
                 << static_cast<int>(data[i]);
         }
+        if (!g_printFrames) return;
         std::string frameStr = oss.str();
         SPDLOG_INFO("{}", frameStr);
     }
@@ -829,6 +839,7 @@ static void printUsage(const char* prog) {
               << " [-remote port]"
               << " [-ids id1,id2,...,id6]"
               << " [-can IFNAME]"
+              << " [-v]   (print every CAN frame; floods the journal at 400 Hz)"
               << "\n\nExamples:\n"
               << "  " << prog << " -ids 1\n"
               << "  " << prog << " -ids 1,2,3,4,5,6\n"
@@ -865,6 +876,8 @@ int main(int argc, char* argv[]) {
             idString = argv[++i];
         } else if (strcmp(argv[i], "-can") == 0 && i + 1 < argc) {
             canIf = argv[++i];
+        } else if (strcmp(argv[i], "-v") == 0) {
+            g_printFrames = true;
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             printUsage(argv[0]);
             return 0;

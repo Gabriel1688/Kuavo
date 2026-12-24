@@ -104,7 +104,7 @@ public:
     // --- Control -------------------------------------------------------------
     struct Control {
         int legHz = 400;               // leg control tick rate; both legs step once per tick
-        bool wakeController = true;    // tick epilogue wakes the controller waiting on the header's tick counter
+        bool wakeController = true;    // tick frame hook (after both legs publish, before they dispatch) wakes the controller waiting on the header's tick counter
         uint64_t legPeriodNs() const { return 1'000'000'000ULL / static_cast<uint64_t>(legHz); }
     };
     // --- Scheduling (CAN-over-SPI plan, section 6) -----------------------------
