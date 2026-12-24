@@ -86,7 +86,7 @@ systemctl --user enable --now dracobip-service
 sudo systemctl status dracobip-service       # main process must be dracobip_service
 sudo journalctl -u dracobip-service -f
 sudo systemctl restart dracobip-service
-/usr/local/bin/shm_inspect                   # lifecycle, heartbeat age, layout version 7
+/usr/local/bin/shm_inspect                   # lifecycle, heartbeat age, layout version 8
 ```
 
 For the user service drop `sudo` and add `--user`.
