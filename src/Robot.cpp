@@ -118,16 +118,26 @@ void Robot::robotInit() {
     BooleanEvent enableRightButton{&m_loop, rawButton(btnEnableRight)};
     BooleanEvent disableRightButton{&m_loop, rawButton(btnDisableRight)};
 
-    enableLeftButton.rising().ifHigh([this, noop] { leftLeg.message(makeSubsystemMessage(MSG_ENABLE_SUBSYSTEM), noop); });
+    // An explicit operator enable is the only thing that clears the latched emergency_stop
+    // (mercury_shm.h state machine): the legs act on the flag every tick, so without this the
+    // re-enabled motors would be disabled again 5 ms later. A cause that persists (stale IMU,
+    // stale heartbeat, controller_emergency_stop still set) raises the flag again in robotPeriodic.
+    auto clearEmergencyStop = [this] {
+        if (m_shm && m_shm->emergency_stop.exchange(false, std::memory_order_acq_rel)) {
+            SPDLOG_WARN("emergency_stop cleared by operator enable");
+        }
+    };
+    enableLeftButton.rising().ifHigh([this, noop, clearEmergencyStop] { clearEmergencyStop(); leftLeg.message(makeSubsystemMessage(MSG_ENABLE_SUBSYSTEM), noop); });
     disableLeftButton.rising().ifHigh([this, noop] { leftLeg.message(makeSubsystemMessage(MSG_DISABLE_SUBSYSTEM), noop); });
-    enableRightButton.rising().ifHigh([this, noop] { rightLeg.message(makeSubsystemMessage(MSG_ENABLE_SUBSYSTEM), noop); });
+    enableRightButton.rising().ifHigh([this, noop, clearEmergencyStop] { clearEmergencyStop(); rightLeg.message(makeSubsystemMessage(MSG_ENABLE_SUBSYSTEM), noop); });
     disableRightButton.rising().ifHigh([this, noop] { rightLeg.message(makeSubsystemMessage(MSG_DISABLE_SUBSYSTEM), noop); });
 
     // LB (5) + RB (6) -> enable both legs
     BooleanEvent lb{&m_loop, [&joystick = m_joystick] { return joystick.getRawButton(5); }};
     BooleanEvent rb{&m_loop, [&joystick = m_joystick] { return joystick.getRawButton(6); }};
     auto enableAll = lb && [&rb] { return rb.getAsBoolean(); };
-    enableAll.rising().ifHigh([this, noop] {
+    enableAll.rising().ifHigh([this, noop, clearEmergencyStop] {
+        clearEmergencyStop();
         leftLeg.message(makeSubsystemMessage(MSG_ENABLE_SUBSYSTEM), noop);
         rightLeg.message(makeSubsystemMessage(MSG_ENABLE_SUBSYSTEM), noop);
     });
@@ -255,6 +265,15 @@ void Robot::robotPeriodic() {
             if (hb > now_ns || (now_ns - hb) > mercury::HEARTBEAT_STALE_NS) {  // > 100ms stale
                 SPDLOG_ERROR("Mercury Controller heartbeat stale (>100ms) — emergency stop");
                 m_shm->emergency_stop.store(true, std::memory_order_release);
+            }
+        }
+
+        // The controller's stop request (controller_emergency_stop, mercury_shm.h) is mirrored into
+        // the latched emergency_stop the legs act on. The controller owns its request; while it stays
+        // set, an operator enable is undone here within 10 ms.
+        if (m_shm->controller_emergency_stop.load(std::memory_order_acquire)) {
+            if (!m_shm->emergency_stop.exchange(true, std::memory_order_acq_rel)) {
+                SPDLOG_ERROR("Controller requested an emergency stop (controller_emergency_stop) — emergency stop");
             }
         }
     }

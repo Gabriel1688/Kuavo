@@ -110,15 +110,17 @@ void Legged::controllerPeriodic() {
         return;
     }
 
-    // TODO: Re-enable emergency_stop motor disable once the producer/operator
-    // emergency-stop semantics are finalized.
-#if 0
+    // Emergency stop (mercury_shm.h, emergency_stop state machine; tech_debt 1.3): the latched robot-wide
+    // stop set by the operator (Back+Start), by Robot::robotPeriodic on a critically stale IMU or
+    // controller heartbeat, by the controller on shutdown, or mirrored from controller_emergency_stop.
+    // Disable the motors once (Damiao disable frame, free joints) and dispatch nothing while it is set.
+    // Only an explicit operator enable clears the flag (Robot.cpp) and re-enables the motors; a cause
+    // that persists sets it again within one robotPeriodic.
     if (shm->emergency_stop.load(std::memory_order_acquire)) {
         SPDLOG_TRACE("[{}] controllerPeriodic: emergency_stop active, disabling motors.", getName());
         disableAllMotorsOnce(EMERGENCY_STOP_ACTIVE);
         return;
     }
-#endif
 
     // Order (leg-tick-controller-sync D5): read the command and decide whether it
     // will be dispatched, sample the motors, publish the frame, then dispatch.
