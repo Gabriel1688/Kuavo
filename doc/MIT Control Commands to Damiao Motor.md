@@ -35,7 +35,7 @@ The MIT control frame packs 5 floating-point parameters into exactly 8 bytes of 
 | **v_des** | 12 | [-V_MAX, V_MAX] | ±45.0 rad/s | Velocity setpoint |
 | **Kp** | 12 | [0, 500] | Fixed | Position proportional gain |
 | **Kd** | 12 | [0, 5] | Fixed | Position derivative gain |
-| **t_ff** | 12 | [-T_MAX, T_MAX] | ±18.0 Nm | Feedforward torque |
+| **t_ff** | 12 | [-T_MAX, T_MAX] | ±54.0 Nm (DM-J8009P-2EC preset; `MOTOR_LIMIT_PARAMS` DM8009 encodes with 54) | Feedforward torque |
 
 Standard CAN data is limited to 8 bytes per frame. The MIT command format combines Position (16 bits), Velocity (12 bits), Kp (12 bits), Kd (12 bits), and Torque (12 bits) = 64 bits = 8 bytes .
 
@@ -76,7 +76,7 @@ return data_norm * span + min;
 }
 
 ### Conversion Example
-For a motor with default limits (P_MAX=12.5, V_MAX=45, T_MAX=18), the protocol specification gives this explicit example for velocity mapping :
+For a motor with default limits (P_MAX=12.5, V_MAX=45, T_MAX=54 on the DM-J8009P-2EC; 18 on smaller Damiao joints), the protocol specification gives this explicit example for velocity mapping :
 
 If the motor's current velocity is 25.0 rad/s with V_MAX=45 rad/s, the encoded data is:
 VEL = 25.0 / (45 - (-45)) × 2^12 + 2^11 = 3185 = 0xC71
