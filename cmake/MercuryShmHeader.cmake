@@ -12,8 +12,8 @@
 # The fetch runs once per build directory; a changed commit fetches again.
 set(MERCURY_SHM_REPO "git@github.com:Gabriel1688/Controller_Bip.git" CACHE STRING
     "Repository that owns include/mercury_shm.h")
-set(MERCURY_SHM_COMMIT "e790b1aa29e9eec08ededf62f1c1dc2986ebacbe" CACHE STRING
-    "Pinned Controller_Bip commit of mercury_shm.h (layout v8)")
+set(MERCURY_SHM_COMMIT "867f26972fb18c08609a10bb0ffec68c48c9f28d" CACHE STRING
+    "Pinned Controller_Bip commit of mercury_shm.h (layout v8; contact_source byte since 867f269)")
 set(MERCURY_SHM_HEADER_DIR "" CACHE PATH
     "Directory holding mercury_shm.h to use instead of fetching (development only)")
 

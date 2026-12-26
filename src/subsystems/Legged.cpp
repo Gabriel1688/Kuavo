@@ -13,7 +13,6 @@
 #include <cmath>
 #include <cstdio>
 #include <unistd.h>
-//TODO:: how to get the contact state from the gamepad?
 //TODO:: refactor the base class of subsystem.
 
 static constexpr uint64_t COMMAND_STALE_THRESHOLD_NS = mercury::HEARTBEAT_STALE_NS;
@@ -208,7 +207,10 @@ void Legged::controllerPeriodic() {
             ? static_cast<uint32_t>((tick_now - tick_prev) / 1000ULL) : 0;
         m_lastControllerStartNs = cp_start;
         // 4.9: Publish to staging buffer with current timestamp
-        stageData.foot_contact = contact.load(std::memory_order_relaxed) ? 1 : 0;  // no sole sensor yet: stays 0
+        // No sole sensor yet (Controller_Bip tech_debt 5.1, 7b.9): say so, and the controller derives touchdown
+        // itself. A switch or load cell sets foot_contact and names itself in contact_source (7b.7).
+        stageData.foot_contact = contact.load(std::memory_order_relaxed) ? 1 : 0;
+        stageData.contact_source = mercury::CONTACT_SOURCE_NONE;
         stageData.timestamp_ns = now_ns;
         stageData.sequence = ++m_stageSequence;
         staging->publish(stageData);
