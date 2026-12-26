@@ -77,8 +77,25 @@ public:
     // Enable status getters
     bool isEnabled() const { return m_enabled.load(); }
 
-    // Parameter methods
+    // Parameter methods. getParam returns the last value read back for RID, -1 when never read.
     double getParam(int RID) const;
+
+    // Mapping read-back (Controller_Bip tech_debt 5.4, 7e.3): the MIT frame is encoded with
+    // MOTOR_LIMIT_PARAMS, which must equal the motor's PMAX/VMAX/TMAX registers (0x15..0x17) or
+    // every command and feedback value is scaled by the ratio. Evaluated when the three registers
+    // have been read back (Robot::robotPeriodic sweeps IDENTITY_REGISTERS at 10 Hz).
+    enum class MappingCheck : uint8_t { UNKNOWN = 0, OK = 1, MISMATCH = 2 };
+    // Pure helpers, also used by tools/test_mapping_check.cpp: decode a 0x33/0x55 register reply (float or
+    // uint32 by register id, as the manual's register map types them) and compare the three mapping ranges.
+    static bool decodeParamFrame(const uint8_t* data, size_t size, int& rid, double& value);
+    static bool mappingMatches(const LimitParam& table, double pmax, double vmax, double tmax);
+    MappingCheck mappingCheck() const { return static_cast<MappingCheck>(m_mappingCheck.load(std::memory_order_acquire)); }
+    // One line with the registers that identify the unit: firmware, pole pairs, gear ratio, KT,
+    // rotor inertia and the three mapping ranges. Empty entries read "?" until swept.
+    std::string identityString() const;
+    // Registers the sweep reads, mapping ranges first so the check completes early.
+    static constexpr int IDENTITY_REGISTERS[] = {21, 22, 23, 14, 36, 13, 16, 20, 1, 12, 2, 3, 9, 10, 35};
+    static constexpr size_t IDENTITY_REGISTER_COUNT = sizeof(IDENTITY_REGISTERS) / sizeof(IDENTITY_REGISTERS[0]);
 
     // Static methods for motor properties
     static LimitParam getLimitParam(MotorType motor_type);
@@ -108,7 +125,7 @@ public:
     // State update methods
     void updateState(int status, double q, double dq, double tau, int tmos, int trotor);
     void setEnabled(bool enabled);
-    void setTempParam(int RID, int val);
+    void setTempParam(int RID, double val);
     void setStateTmos(int tmos) {
         m_stateTmos.store(tmos, std::memory_order_release);
     }
@@ -144,9 +161,11 @@ private:
     // stm32%E4%BE%8B%E7%A8%8B/dm_ctrl(DM3519%20%E4%B8%80%E6%8B%96%E5%9B%9B)/User/dm_motor_drv.h#L177
     motor_ctrl_t m_motorCtrl;
 
-    // Parameter storage
+    // Parameter storage (register id -> last value read back)
     std::map<int, double> m_paramDict;
     mutable std::mutex m_paramMutex;
+    std::atomic<uint8_t> m_mappingCheck{0};   // MappingCheck
+    void evaluateMappingLocked();             // m_paramMutex held
     mutable std::mutex m_commandMutex;
 
     std::mutex m_transactionMutex;  // serializes commands per motor

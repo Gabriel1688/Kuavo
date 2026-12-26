@@ -148,6 +148,25 @@ target_link_libraries(
         rt
 )
 
+# Register read-back decode and MIT mapping check, no bus (see file header).
+add_executable(
+        test_mapping_check
+        test_mapping_check.cpp
+)
+target_include_directories(
+        test_mapping_check
+        PRIVATE
+        ${PROJECT_SOURCE_DIR}/lib
+        ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+        test_mapping_check
+        PRIVATE
+        framework
+        pthread
+        rt
+)
+
 add_executable(
         test_canbus_faults
         test_canbus_faults.cpp

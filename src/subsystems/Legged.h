@@ -62,7 +62,8 @@ public:
         EMERGENCY_STOP_ACTIVE,
         CMD_WRITE_IDX_INVALID,
         CAN_BUS_OFF,
-        COMMAND_NOT_FINITE
+        COMMAND_NOT_FINITE,
+        MAPPING_MISMATCH          // a motor's PMAX/VMAX/TMAX differ from the host's encoding table
     };
 
     /**
@@ -268,7 +269,7 @@ private:
     std::chrono::steady_clock::time_point m_lastCheckTime{};
     std::vector<bool> m_motorResponsive;
     class CanBus* m_bus = nullptr;  // the bus this leg's motors live on (config motor.legs[].server_id)
-    uint64_t m_paramQueryCycle = 0;  // Round-robin counter for parameter queries
+    bool m_mappingWaitLogged = false;  // "waiting for the mapping read-back" logged once per leg
 
     // Cross-process shared memory pointers (owned by Robot, not by Legged).
     // Atomic so the RT thread's snapshot in controllerPeriodic() sees the

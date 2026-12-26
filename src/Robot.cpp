@@ -301,20 +301,27 @@ void Robot::robotPeriodic() {
         }
     }
 
-    // D6: Parameter query round-robin at 10Hz (every 10th cycle)
+    // Register read-back sweep at 10 Hz (Controller_Bip tech_debt 5.4, 7e.3): one register of one motor
+    // per 10th cycle over Motor::IDENTITY_REGISTERS, mapping ranges first. The reply lands in
+    // Motor::setTempParam, which checks PMAX/VMAX/TMAX against MOTOR_LIMIT_PARAMS; Legged refuses to
+    // dispatch to a leg whose motors are unverified or mismatched. After the first full pass each
+    // motor's identity (firmware, pole pairs, gear ratio, KT, inertia, mapping, protections) is logged
+    // once; the sweep keeps running so a motor swapped or re-flashed at runtime is seen too.
     if (m_cycle % 10 == 0) {
-        size_t motor_idx = (m_cycle / 10) % mercury::NUM_ACT_JOINT;
-        // Route to appropriate leg based on motor index
-        if (motor_idx < mercury::MOTORS_PER_GROUP) {
-            auto& leg_motors = leftLeg.getMotors();
-            if (motor_idx < leg_motors.size()) {
-                leg_motors[motor_idx]->getRegParam(21);  // Query PMAX register
-            }
-        } else {
-            size_t right_idx = motor_idx - mercury::MOTORS_PER_GROUP;
-            auto& leg_motors = rightLeg.getMotors();
-            if (right_idx < leg_motors.size()) {
-                leg_motors[right_idx]->getRegParam(21);
+        std::vector<std::shared_ptr<Motor>> all;
+        for (const auto& m : leftLeg.getMotors()) all.push_back(m);
+        for (const auto& m : rightLeg.getMotors()) all.push_back(m);
+        if (!all.empty()) {
+            const uint64_t step = m_cycle / 10;
+            const size_t motor_idx = step % all.size();
+            const size_t reg_idx = (step / all.size()) % Motor::IDENTITY_REGISTER_COUNT;
+            all[motor_idx]->getRegParam(Motor::IDENTITY_REGISTERS[reg_idx]);
+            if (!m_identityLogged && step == all.size() * Motor::IDENTITY_REGISTER_COUNT) {
+                m_identityLogged = true;
+                for (const auto& m : all)
+                    SPDLOG_INFO("[motor] id {} identity: {} mapping {}", m->getSendId(), m->identityString(),
+                                m->mappingCheck() == Motor::MappingCheck::OK ? "OK" :
+                                m->mappingCheck() == Motor::MappingCheck::MISMATCH ? "MISMATCH" : "not read back");
             }
         }
     }

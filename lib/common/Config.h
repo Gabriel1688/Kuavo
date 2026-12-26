@@ -98,6 +98,7 @@ public:
         int motorsPerLeg = 0;
         std::vector<MotorType> types;
         std::vector<Leg> legs;
+        bool requireMappingCheck = true;   // hold MIT dispatch until PMAX/VMAX/TMAX are read back (tech_debt 5.4)
     };
     struct Logger {
         std::string path;

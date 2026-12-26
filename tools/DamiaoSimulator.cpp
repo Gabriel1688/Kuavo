@@ -77,7 +77,10 @@ struct LimitParam {
     float tMax;
 };
 
-static const LimitParam DEFAULT_LIMITS = {12.5f, 45.0f, 18.0f};
+// DM-J8009P-2EC MIT mapping presets (manual: +-12.5, +-45, +-54), the values Kuavo's MOTOR_LIMIT_PARAMS encode
+// with. 18 was a smaller Damiao joint's figure and scaled every rehearsal torque by 3 (Controller_Bip tech_debt 5.4).
+static const LimitParam DEFAULT_LIMITS = {12.5f, 45.0f, 54.0f};
+static float g_tmaxOverride = 0.f;   // -tmax: rehearse a motor whose TMAX register differs from the host's table
 
 // ============================================================
 // Per-Motor State
@@ -106,13 +109,28 @@ struct MotorState {
     std::map<uint8_t, float> parameters;
 
     void initDefaults() {
-        parameters[0x05] = limits.pMax;
-        parameters[0x06] = limits.vMax;
-        parameters[0x07] = static_cast<float>(canId);
-        parameters[0x08] = static_cast<float>(masterId);
-        parameters[0x09] = 10000.0f;
-        parameters[0x0A] = limits.tMax;
-        parameters[0x0B] = 100.0f;
+        // Register map of the DM-J8009P-2EC V1.1 manual (2026-09-10), the values a stock unit reports.
+        parameters[0x00] = 15.0f;     // UV_Value
+        parameters[0x01] = 0.0f;      // KT_Value: not published; a real unit reports its calibration
+        parameters[0x02] = 100.0f;    // OT_Value, recommended winding limit
+        parameters[0x03] = 0.8f;      // OC_Value, default 80 percent of the measurable phase current
+        parameters[0x07] = static_cast<float>(masterId);   // MST_ID
+        parameters[0x08] = static_cast<float>(canId);      // ESC_ID
+        parameters[0x09] = 10000.0f;  // TIMEOUT
+        parameters[0x0A] = 1.0f;      // CTRL_MODE: MIT
+        parameters[0x0C] = 0.0f;      // Inertia: not published
+        parameters[0x0D] = 0.0f;      // hw_ver (reserved)
+        parameters[0x0E] = 7301.0f;   // sw_ver: firmware files carry the prefix 73 (placeholder value)
+        parameters[0x10] = 21.0f;     // NPP
+        parameters[0x11] = 0.145f;    // Rs [ohm]
+        parameters[0x12] = 80e-6f;    // Ls [H]
+        parameters[0x14] = 9.0f;      // Gr
+        parameters[0x15] = limits.pMax;   // PMAX
+        parameters[0x16] = limits.vMax;   // VMAX
+        parameters[0x17] = limits.tMax;   // TMAX
+        parameters[0x1D] = 52.0f;     // OV_Value
+        parameters[0x23] = 4.0f;      // can_br: 1 Mbit/s
+        parameters[0x24] = 0.0f;      // sub_ver
     }
 };
 
@@ -201,6 +219,7 @@ public:
             MotorState motor;
             motor.canId    = motorIds[i];
             motor.masterId = motorIds[i] + 0x10;  // MasterID = CAN ID + 0x10 per Damiao protocol [2]
+            if (g_tmaxOverride > 0.f) motor.limits.tMax = g_tmaxOverride;
             motor.initDefaults();
             motors_[motorIds[i]] = motor;
             SPDLOG_INFO(" Motor {}:  CAN_ID=[0x{}] MasterID=[0x{}]", i, motorIds[i], motorIds[i] + 0x10);
@@ -829,6 +848,8 @@ static void printUsage(const char* prog) {
               << " [-remote port]"
               << " [-ids id1,id2,...,id6]"
               << " [-can IFNAME]"
+              << " [-tmax NM]   (TMAX register and decode range of every simulated motor; default 54, the DM-J8009P-2EC preset;"
+              << " e.g. -tmax 18 rehearses a mismatched motor that Kuavo must refuse)"
               << "\n\nExamples:\n"
               << "  " << prog << " -ids 1\n"
               << "  " << prog << " -ids 1,2,3,4,5,6\n"
@@ -865,6 +886,9 @@ int main(int argc, char* argv[]) {
             idString = argv[++i];
         } else if (strcmp(argv[i], "-can") == 0 && i + 1 < argc) {
             canIf = argv[++i];
+        } else if (strcmp(argv[i], "-tmax") == 0 && i + 1 < argc) {
+            g_tmaxOverride = static_cast<float>(atof(argv[++i]));
+            if (g_tmaxOverride <= 0.f) { SPDLOG_ERROR("invalid -tmax {}", argv[i]); return 1; }
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             printUsage(argv[0]);
             return 0;

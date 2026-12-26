@@ -86,6 +86,7 @@ private:
 
     // Supervisory loop state
     uint64_t m_cycle = 0;
+    bool m_identityLogged = false;   // motor identity lines after the first register sweep (tech_debt 5.4)
     uint32_t m_imu_stale_counter = 0;
     // Timing state
     uint64_t m_lastRobotStartNs = 0;

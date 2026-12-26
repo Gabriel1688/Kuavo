@@ -620,6 +620,12 @@ Without root for the units, the same run works with plain processes:
 the link down), then `DamiaoSimulator -ids 1,2,3,4,5 -can can0`,
 `DamiaoSimulator -ids 6,7,8,9,10 -can can0`, `ImuSimulator -freq 250
 -base_id 0x515 -can can1`, which are the arguments the wrappers produce.
+The simulated motors report the DM-J8009P-2EC register presets (PMAX 12.5,
+VMAX 45, TMAX 54), so Kuavo's mapping read-back passes about 3 s after
+start and the legs begin dispatching ("MIT mapping of every motor read back
+and verified"). To rehearse the refusal, start one simulator with `-tmax 18`:
+that leg must log "MIT mapping mismatch" for each of its motors and
+"All motors disabled (fault shutdown): reason=9" and never dispatch.
 
 ### 7.2 Limits and the optional wire-time approximation
 

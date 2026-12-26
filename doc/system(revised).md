@@ -84,7 +84,7 @@ and dispatching MIT CAN frames to the motors at 400Hz [1][2].
   3. Motor enable/disable/calibration (one-time supervisory commands)
   4. Motor health monitoring (read composed sensor data)
   5. Safety validation (emergency stop, heartbeat checks)
-  6. Parameter queries at 10Hz (bus voltage/current via CAN 0x7FF) [6]
+  6. Register read-back sweep at 10Hz (CAN 0x7FF; mapping check, identity; the Damiao frame carries no bus voltage/current) [6]
 - **Observed Business Rules:**
   * Each leg manages exactly **6 motors** (updated from 5); base_id=1 for
     left, base_id=7 for right [1]
@@ -422,7 +422,7 @@ v
 |  | 3. Motor enable/disable (one-time: 0xFC/0xFD/0xFE/0xFB) [1][5]     | |
 |  | 4. Health monitoring (read composed sensor data)                    | |
 |  | 5. Safety validation (emergency_stop, heartbeat checks)             | |
-|  | 6. Parameter queries at 10Hz (bus voltage/current, CAN 0x7FF) [6]  | |
+|  | 6. Register read-back sweep at 10Hz (mapping check, CAN 0x7FF) [6]  | |
 |  | 7. Subsystem periodic dispatch (runAllRobotPeriodic)                | |
 |  |                                                                     | |
 |  | ** NO motor control, NO telemetry collection, NO MIT dispatch **    | |

@@ -87,6 +87,10 @@ imu:
 motor:
   observer_ip: 127.0.0.1      # m_observer.wantedIP
   motors_per_leg: 5
+  # Hold MIT dispatch until every motor's PMAX/VMAX/TMAX registers have been read back and found equal to the
+  # encoding table below (Controller_Bip tech_debt 5.4, 7e.3; about 3 s after start at the 10 Hz sweep). A
+  # mismatch disables the leg regardless of this flag.
+  require_mapping_check: true
   types:
     DM8009:
       id: 0

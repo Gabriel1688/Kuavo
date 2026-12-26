@@ -2,6 +2,9 @@
 #include <mercury_shm.h>
 #include "common/Config.h"
 #include "spdlog/spdlog.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <stdexcept>
 #include <string>
 #include <utility/Utility.h>
@@ -30,9 +33,49 @@ double Motor::getParam(int RID) const {
     return (it != m_paramDict.end()) ? it->second : -1;
 }
 
-void Motor::setTempParam(int RID, int val) {
+void Motor::setTempParam(int RID, double val) {
     std::lock_guard<std::mutex> lock(m_paramMutex);
     m_paramDict[RID] = val;
+    if (RID == static_cast<int>(RID::PMAX) || RID == static_cast<int>(RID::VMAX) || RID == static_cast<int>(RID::TMAX))
+        evaluateMappingLocked();
+}
+
+void Motor::evaluateMappingLocked() {
+    auto p = m_paramDict.find(static_cast<int>(RID::PMAX));
+    auto v = m_paramDict.find(static_cast<int>(RID::VMAX));
+    auto t = m_paramDict.find(static_cast<int>(RID::TMAX));
+    if (p == m_paramDict.end() || v == m_paramDict.end() || t == m_paramDict.end()) return;
+    const LimitParam limits = MOTOR_LIMIT_PARAMS[static_cast<int>(m_motorType)];
+    const bool ok = mappingMatches(limits, p->second, v->second, t->second);
+    const uint8_t before = m_mappingCheck.exchange(ok ? 1 : 2, std::memory_order_acq_rel);
+    if (!ok && before != 2) {
+        SPDLOG_ERROR("Motor[{}] MIT mapping mismatch: registers PMAX {} VMAX {} TMAX {} but the host encodes with {} / {} / {} "
+                     "(MOTOR_LIMIT_PARAMS); every command and feedback value would be scaled by the ratio. Fix the motor's "
+                     "registers with the Damiao tool (and Save Parameters) before enabling.",
+                     m_deviceId, p->second, v->second, t->second, limits.pMax, limits.vMax, limits.tMax);
+    } else if (ok && before == 2) {
+        SPDLOG_INFO("Motor[{}] MIT mapping now matches ({} / {} / {}).", m_deviceId, p->second, v->second, t->second);
+    }
+}
+
+std::string Motor::identityString() const {
+    std::lock_guard<std::mutex> lock(m_paramMutex);
+    auto get = [&](RID rid, const char* fmt) {
+        auto it = m_paramDict.find(static_cast<int>(rid));
+        if (it == m_paramDict.end()) return std::string("?");
+        char buf[32]; std::snprintf(buf, sizeof buf, fmt, it->second); return std::string(buf);
+    };
+    auto geti = [&](RID rid) {
+        auto it = m_paramDict.find(static_cast<int>(rid));
+        if (it == m_paramDict.end()) return std::string("?");
+        return std::to_string(static_cast<uint32_t>(it->second));
+    };
+    return "sw_ver " + geti(RID::sw_ver) + " sub_ver " + geti(RID::sub_ver) + " hw_ver " + geti(RID::hw_ver) +
+           " NPP " + geti(RID::NPP) + " Gr " + get(RID::Gr, "%.1f") + " KT " + get(RID::KT_Value, "%.4f") +
+           " inertia " + get(RID::Inertia, "%.3g") + " PMAX/VMAX/TMAX " + get(RID::PMAX, "%.2f") + "/" +
+           get(RID::VMAX, "%.1f") + "/" + get(RID::TMAX, "%.1f") + " OT " + get(RID::OT_Value, "%.0f") +
+           " OC " + get(RID::OC_Value, "%.2f") + " timeout " + geti(RID::TIMEOUT) + " mode " + geti(RID::CTRL_MODE) +
+           " can_br " + geti(RID::can_br);
 }
 
 // State update methods
@@ -71,24 +114,29 @@ StateResult Motor::parseMotorStateData(const std::vector<uint8_t> &data) {
     return {status, recv_q, recv_dq, recv_tau, t_mos, t_rotor, true};
 }
 
-ParamResult Motor::parseMotorParamData(const std::vector<uint8_t> &data) {
-    if (data.size() < 8)
-        return {0, NAN, false};
-    // Read or write Register parameter
-    if ((data[2] == 0x33 || data[2] == 0x55)) {
-        uint8_t RID = data[3];
-        double num;
-        // check data type of RID
-        if ((7 <= RID && RID <= 10) || (13 <= RID && RID <= 16) || (35 <= RID && RID <= 36)) {
-            num = utility::uint8sToUint32(data[4], data[5], data[6], data[7]);
-        } else {
-            std::array<uint8_t, 4> float_bytes = {data[4], data[5], data[6], data[7]};
-            num = utility::uint8sToFloat(float_bytes);
-        }
-        return {RID, num, true};
+bool Motor::decodeParamFrame(const uint8_t* data, size_t size, int& rid, double& value) {
+    if (size < 8 || !(data[2] == 0x33 || data[2] == 0x55)) return false;
+    rid = data[3];
+    // uint32 registers per the DM-J8009P-2EC register map: MST_ID..CTRL_MODE (7..10), hw_ver..SN (13..15),
+    // NPP (16), can_br and sub_ver (35, 36); everything else is float.
+    if ((7 <= rid && rid <= 10) || (13 <= rid && rid <= 16) || (35 <= rid && rid <= 36)) {
+        value = utility::uint8sToUint32(data[4], data[5], data[6], data[7]);
     } else {
-        return {0, NAN, false};
+        std::array<uint8_t, 4> float_bytes = {data[4], data[5], data[6], data[7]};
+        value = utility::uint8sToFloat(float_bytes);
     }
+    return true;
+}
+
+bool Motor::mappingMatches(const LimitParam& table, double pmax, double vmax, double tmax) {
+    auto same = [](double a, double b) { return std::fabs(a - b) <= 1e-3 * std::max(1.0, std::fabs(b)); };
+    return same(pmax, table.pMax) && same(vmax, table.vMax) && same(tmax, table.tMax);
+}
+
+ParamResult Motor::parseMotorParamData(const std::vector<uint8_t> &data) {
+    int rid; double num;
+    if (!decodeParamFrame(data.data(), data.size(), rid, num)) return {0, NAN, false};
+    return {static_cast<uint8_t>(rid), num, true};
 }
 
 void Motor::enableMotor() {

@@ -50,7 +50,7 @@ UdpServer::run() @ SCHED_FIFO/88
 
 | Path | Condition | Action |
 |------|-----------|--------|
-| **Parameter response** | `FrameId == 0x7ff` AND `data[2] == 0x33 or 0x55` | Store to MotorParamCache (lock-free atomics), return early |
+| **Parameter response** | `FrameId == 0x7ff` AND `data[2] == 0x33 or 0x55` | `Motor::setTempParam()` stores the register value; PMAX/VMAX/TMAX replies update `Motor::mappingCheck()` |
 | **Pending reply** | Frame matches registered `m_frameIds` entry | Call Motor::callback(), signal replyEvent, return early |
 | **Unsolicited (state feedback)** | No pending reply match | Derive `deviceId = FrameId - 0x10`, call Motor::callback() |
 
@@ -243,7 +243,7 @@ After removing the synchronous mechanism, every Motor command uses fire-and-forg
 | `setMitControl()` | 400Hz hot path | State feedback via `callback()` → `updateState()` |
 | `setPosvelControl()` | Control path | State feedback via `callback()` → `updateState()` |
 | `getMotorStatus()` | Infrequent polling | State feedback via `callback()` → `updateState()` |
-| `getRegParam()` | 10Hz round-robin | Param response via `callback()` → `setTempParam()` + `MotorParamCache` |
+| `getRegParam()` | 10 Hz sweep from `Robot::robotPeriodic` over `Motor::IDENTITY_REGISTERS` (mapping ranges first, then firmware, pole pairs, gear ratio, KT, inertia, protections) | Param response via `callback()` → `setTempParam()`; `Legged` holds MIT dispatch until PMAX/VMAX/TMAX match `MOTOR_LIMIT_PARAMS` and disables the leg on a mismatch (`MAPPING_MISMATCH`); identity logged once per motor after the first pass |
 | `writeRegParam()` | Rare configuration | Param response via `callback()` → `setTempParam()` |
 | `saveRegParam()` | Rare configuration | Param response via `callback()` → `setTempParam()` |
 

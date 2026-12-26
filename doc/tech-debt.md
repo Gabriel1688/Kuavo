@@ -29,7 +29,7 @@ Within a leg all three agree on proximal to distal: hip yaw, hip roll, hip pitch
   writes which half of the array.
 - The SHM arrays are still sized for the old 12-motor Mercury layout (6 per leg); the current robot has 10
   (5 per leg). `config/mercury_srlib.urdf` is the old 4-joint-per-leg model and matches neither.
-- `Robot.cpp:250` round-robins parameter queries over `NUM_ACT_JOINT` assuming the 6+6 split.
+- (Done 2026-12-26) `Robot.cpp` now sweeps `Motor::IDENTITY_REGISTERS` over the motors both legs actually hold, and the result gates dispatch (Controller_Bip tech_debt 5.4).
 - The software side is therefore internally consistent at **left first**: config, `Legged`, SHM and the DracoBip
   controller all agree. The only odd one out is the robot's physical CAN numbering, which is right first.
   With the current wiring the code would treat motor IDs 1-5 (right leg) as the left leg.

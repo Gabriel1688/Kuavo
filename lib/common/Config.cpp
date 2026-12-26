@@ -141,6 +141,8 @@ void Config::load(const std::string &yamlPath) {
             m_motor.observerIp = mo["observer_ip"].as<std::string>();
         if (mo["motors_per_leg"])
             m_motor.motorsPerLeg = mo["motors_per_leg"].as<int>();
+        if (mo["require_mapping_check"])
+            m_motor.requireMappingCheck = mo["require_mapping_check"].as<bool>();
 
         // motor types
         if (mo["types"]) {

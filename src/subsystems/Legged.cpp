@@ -122,6 +122,33 @@ void Legged::controllerPeriodic() {
         return;
     }
 
+    // MIT mapping read-back (Controller_Bip tech_debt 5.4, 7e.3). The host encodes every command and
+    // decodes every feedback value with MOTOR_LIMIT_PARAMS; a motor whose PMAX/VMAX/TMAX registers differ
+    // (two hardware revisions, a re-flash, a vendor-tool edit) would receive torques scaled by the ratio.
+    // A mismatch is a fault like any other: motors disabled, nothing dispatched, until the registers are
+    // fixed and the sweep reads them back equal (then an operator enable clears the fault latch). Until
+    // every motor of the leg has been read back, commands are not dispatched either (the motors stay
+    // enabled with no MIT command, i.e. free); motor.require_mapping_check: false in config.yaml
+    // disables that wait, not the mismatch check.
+    bool mappingUnknown = false;
+    for (const auto& motor : motors) {
+        const auto check = motor->mappingCheck();
+        if (check == Motor::MappingCheck::MISMATCH) {
+            disableAllMotorsOnce(MAPPING_MISMATCH);
+            return;
+        }
+        if (check == Motor::MappingCheck::UNKNOWN) mappingUnknown = true;
+    }
+    const bool mappingGate = mappingUnknown && Config::instance().motor().requireMappingCheck;
+    if (mappingGate && !m_mappingWaitLogged) {
+        m_mappingWaitLogged = true;
+        SPDLOG_INFO("[{}] controllerPeriodic: holding MIT dispatch until every motor's PMAX/VMAX/TMAX are read back "
+                    "(10 Hz sweep, about {} s for the leg)", getName(), 3 * 2 * motors.size() / 10.0);
+    } else if (!mappingGate && m_mappingWaitLogged && !mappingUnknown) {
+        SPDLOG_INFO("[{}] controllerPeriodic: MIT mapping of every motor read back and verified; dispatch allowed.", getName());
+        m_mappingWaitLogged = false;
+    }
+
     // Order (leg-tick-controller-sync D5): read the command and decide whether it
     // will be dispatched, sample the motors, publish the frame, then dispatch.
     // The frame holds the replies to the previous tick's commands and the
@@ -144,7 +171,7 @@ void Legged::controllerPeriodic() {
             if (cmd.timestamp_ns > 0 && cmd_age_ns > COMMAND_STALE_THRESHOLD_NS) {
                 SPDLOG_WARN("[{}] controllerPeriodic: command stale ({}ms), skipping MIT dispatch.",
                             getName(), cmd_age_ns / 1'000'000ULL);
-            } else if (cmd.timestamp_ns > 0) {
+            } else if (cmd.timestamp_ns > 0 && !mappingGate) {
                 dispatchThisTick = true;
             }
         }
@@ -337,15 +364,7 @@ void Legged::robotPeriodic() {
     // Motor control (setMitControl, getMotorStatus) moved to controllerPeriodic() at 200Hz.
     SPDLOG_TRACE("[{}] Leg robotPeriodic is called.", baseId == 1 ? "Left" : "Right");
 
-    // 7.2-7.3: Parameter query round-robin at 10Hz (every 10th call)
-    if (m_paramQueryCycle % 10 == 0) {
-        size_t motor_idx = (m_paramQueryCycle / 10) % motors.size();
-        if (motor_idx < motors.size()) {
-            // Query bus voltage (RID for voltage varies by motor firmware; using a common one)
-            motors[motor_idx]->getRegParam(21);  // RID 21 = PMAX (example; adjust per Damiao spec)
-        }
-    }
-    m_paramQueryCycle++;
+    // Register reads are Robot::robotPeriodic's sweep (one place, all motors; tech_debt 5.4).
 }
 //TODO:: get reference documents for control command of subsystem via the gamepad?
 void Legged::disabledInit() {
@@ -487,6 +506,8 @@ static const char* disableReasonString(int reason) {
             return "invalid cmd_write_idx";
         case Legged::CAN_BUS_OFF:
             return "CAN bus off";
+        case Legged::MAPPING_MISMATCH:
+            return "MIT mapping registers differ from the host's encoding table";
         default:
             return "unknown";
     }
