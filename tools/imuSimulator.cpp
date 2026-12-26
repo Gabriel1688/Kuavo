@@ -55,9 +55,10 @@ The 7D state vector exposed to the Mercury Controller remains `[eulerX, eulerY, 
  *   Bit 12 (euler): DISABLED
  *
  * CAN frame layout (3 frames × 2 float32 = 6 values per cycle):
- *   Frame 0x515: gyroX, gyroY       (angular velocity)
- *   Frame 0x516: gyroZ, accX        (angular velocity, linear acceleration)
- *   Frame 0x517: accY, accZ         (linear acceleration)
+ *   Frame 0x515: gyroX, gyroY       (angular velocity, rad/s)
+ *   Frame 0x516: gyroZ, accX        (angular velocity, calibrated accelerometer)
+ *   Frame 0x517: accY, accZ         (calibrated accelerometer, g, device gravity-direction
+ *                                    convention: z = -1 g upright; ImuReader negates it)
  *
  * CAN-over-UDP frame format (13 bytes, same as DamiaoSimulator [7]):
  *   Byte 0:    DLC (0x08)
@@ -226,10 +227,13 @@ struct ImuState {
      * are NOT included [1].
      */
     void pack(float values[TOTAL_FLOATS]) const {
-        // Device channel order: angular velocity (3) then linear acceleration (3).
+        // Device channel order: gyroscope (3) then accelerometer (3). The real LPMS-IG1 reports the
+        // gravity direction, the negative of the specific force modelled above (z = -1 g upright, bench
+        // 2026-12-26), and ImuReader negates it back (imu.acc_convention gravity_vector): send what the
+        // device sends so the reader's conversion is exercised.
         values[0] = gyroX;   values[1] = gyroY;    // Frame base+0 (0x515)
-        values[2] = gyroZ;   values[3] = accX;     // Frame base+1 (0x516)
-        values[4] = accY;    values[5] = accZ;     // Frame base+2 (0x517)
+        values[2] = gyroZ;   values[3] = -accX;    // Frame base+1 (0x516)
+        values[4] = -accY;   values[5] = -accZ;    // Frame base+2 (0x517)
         // The quaternion is still simulated for the state model but not
         // transmitted: the device sends gyro + linear acc only, 3 frames per cycle.
     }

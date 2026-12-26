@@ -32,7 +32,7 @@ SCHEMAS: dict[str, bytes] = {
     "kuavo.Imu": _schema("kuavo.Imu", {
         "gyro_x": _num, "gyro_y": _num, "gyro_z": _num,
         "acc_x": _num, "acc_y": _num, "acc_z": _num,
-    }, "One IMU cycle (0x515..0x517). gyro rad/s, acc g (device linear acceleration). Layout: lib/imu/ImuReader.cpp."),
+    }, "One IMU cycle (0x515..0x517). gyro rad/s, acc g specific force (+1 on z upright; device gravity direction negated as in the reader). Layout: lib/imu/ImuReader.cpp."),
     "kuavo.MotorCmd": _schema("kuavo.MotorCmd", {
         "motor_id": _int, "kind": {"type": "string", "enum": ["mit", "enable", "disable", "set_zero", "clear_error", "unknown"]},
         "q": _num, "dq": _num, "kp": _num, "kd": _num, "tau": _num,

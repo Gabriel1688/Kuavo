@@ -1,6 +1,7 @@
 """Frame decoders: copies of the robot's own layouts.
 
-  IMU:       lib/imu/ImuReader.cpp   (0x515 gyro x,y | 0x516 gyro z, acc x | 0x517 acc y,z; float32 LE)
+  IMU:       lib/imu/ImuReader.cpp   (0x515 gyro x,y | 0x516 gyro z, acc x | 0x517 acc y,z; float32 LE;
+             acc negated: the LPMS-IG1 reports the gravity direction, the reader stages specific force in g)
   MIT cmd:   lib/motor/Motor.cpp     Motor::setMitControl packing
   feedback:  lib/motor/Motor.cpp     Motor::parseMotorStateData
   params:    lib/motor/Motor.cpp     Motor::parseMotorParamData, CanBus::dispatch (0x7FF)
@@ -20,6 +21,10 @@ from .limits import Limits
 
 IMU_BASE_ID = 0x515
 IMU_FRAMES = 3
+# ImuReader multiplies the device acceleration by this (imu.acc_convention gravity_vector, config.yaml):
+# the LPMS-IG1 calibrated accelerometer reports the gravity direction (z = -1 g upright, bench 2026-12-26),
+# the staged imu_acc is specific force, +1 g on z. Pass acc_sign=1.0 to ImuAssembler for raw device values.
+IMU_ACC_SIGN = -1.0
 MOTOR_IDS = range(1, 11)
 FEEDBACK_OFFSET = 0x10
 BROADCAST_ID = 0x7FF
@@ -85,10 +90,14 @@ def decode_imu_pair(data: bytes) -> tuple[float, float]:
 
 
 class ImuAssembler:
-    """Collects 0x515, 0x516, 0x517 into one sample; emits when the third frame of a cycle arrives (ImuReader.cpp)."""
+    """Collects 0x515, 0x516, 0x517 into one sample; emits when the third frame of a cycle arrives (ImuReader.cpp).
 
-    def __init__(self, base_id: int = IMU_BASE_ID):
+    acc is scaled by acc_sign like the reader does (IMU_ACC_SIGN: device gravity direction to specific force).
+    """
+
+    def __init__(self, base_id: int = IMU_BASE_ID, acc_sign: float = IMU_ACC_SIGN):
         self.base_id = base_id
+        self.acc_sign = acc_sign
         self.current: Optional[ImuSample] = None
         self.incomplete_cycles = 0
 
@@ -110,9 +119,9 @@ class ImuAssembler:
         if offset == 0:
             s.gyro[0], s.gyro[1] = f0, f1
         elif offset == 1:
-            s.gyro[2], s.acc[0] = f0, f1
+            s.gyro[2], s.acc[0] = f0, self.acc_sign * f1
         elif offset == 2:
-            s.acc[1], s.acc[2] = f0, f1
+            s.acc[1], s.acc[2] = self.acc_sign * f0, self.acc_sign * f1
         s.frames_seen += 1
         if offset == IMU_FRAMES - 1 and s.frames_seen == IMU_FRAMES:
             self.current = None

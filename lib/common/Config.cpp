@@ -131,6 +131,8 @@ void Config::load(const std::string &yamlPath) {
             m_imu.transport = imu["transport"].as<std::string>();
         if (imu["interface"])
             m_imu.interface = imu["interface"].as<std::string>();
+        if (imu["acc_convention"])
+            m_imu.accConvention = imu["acc_convention"].as<std::string>();
     }
     // ---- Motor ---------------------------------------------------------------
     if (root["motor"]) {

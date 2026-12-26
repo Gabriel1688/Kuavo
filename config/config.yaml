@@ -79,6 +79,9 @@ imu:
   base_id: 0x515
   num_frames: 3
   rate_hz: 500                # 1500 frames/s, 17 to 20 % of can1; set in the IMU with the vendor tool
+  acc_convention: gravity_vector  # LPMS-IG1 calibrated accelerometer reports the gravity direction (z = -1 g upright,
+                              # bench 2026-12-26); the reader negates it so imu_acc is specific force, +1 g on z.
+                              # specific_force: pass the device values on unchanged.
 
 # --- Motor ---
 motor:

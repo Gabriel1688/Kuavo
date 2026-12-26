@@ -92,7 +92,10 @@ class Decoders(unittest.TestCase):
         self.assertIsNone(a.feed(0x515, struct.pack("<ff", 1, 2)))
         self.assertIsNone(a.feed(0x516, struct.pack("<ff", 3, 4)))
         s = a.feed(0x517, struct.pack("<ff", 5, 6))
-        self.assertEqual((s.gyro, s.acc), ([1, 2, 3], [4, 5, 6]))
+        self.assertEqual((s.gyro, s.acc), ([1, 2, 3], [-4, -5, -6]))  # acc negated like ImuReader (gravity_vector)
+        raw = d.ImuAssembler(acc_sign=1.0)
+        raw.feed(0x515, struct.pack("<ff", 1, 2)); raw.feed(0x516, struct.pack("<ff", 3, 4))
+        self.assertEqual(raw.feed(0x517, struct.pack("<ff", 5, 6)).acc, [4, 5, 6])
 
     def test_mit_round_trip(self):
         b = d.encode_mit(1.25, -3.0, 70, 4, 10, LIM)

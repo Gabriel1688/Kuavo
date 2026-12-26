@@ -50,6 +50,17 @@ void ImuReader::start() {
         m_numFrames = 3;
     }
     m_rateHz = cfg.rateHz > 0 ? cfg.rateHz : 500.0;
+    if (cfg.accConvention == "gravity_vector") {
+        m_accSign = -1.0;
+    } else if (cfg.accConvention == "specific_force") {
+        m_accSign = 1.0;
+    } else {
+        SPDLOG_WARN("ImuReader: imu.acc_convention '{}' unknown (gravity_vector or specific_force), using gravity_vector",
+                    cfg.accConvention);
+        m_accSign = -1.0;
+    }
+    SPDLOG_INFO("ImuReader: acceleration convention {} (acc sign {:+.0f}); staged imu_acc is specific force in g, +1 on z upright",
+                cfg.accConvention, m_accSign);
 
     m_transport = makeTransport();
     if (!m_transport || !m_transport->open()) {
@@ -148,7 +159,9 @@ void ImuReader::run() {
                 m_frameCount = 0;
             }
 
-            // Device channel order: angular velocity (3) then linear acceleration (3).
+            // Device channel order: gyroscope (3) then accelerometer (3). The gyro is right-handed body
+            // rates in rad/s and is passed on as is; the acceleration is multiplied by m_accSign so the
+            // staged value is specific force (+1 g on z upright), see the header and imu.acc_convention.
             switch (offset) {
             case 0:
                 m_accumulator.imu_ang_vel[0] = static_cast<double>(f0);
@@ -156,11 +169,11 @@ void ImuReader::run() {
                 break;
             case 1:
                 m_accumulator.imu_ang_vel[2] = static_cast<double>(f0);
-                m_accumulator.imu_acc[0] = static_cast<double>(f1);
+                m_accumulator.imu_acc[0] = m_accSign * static_cast<double>(f1);
                 break;
             case 2:
-                m_accumulator.imu_acc[1] = static_cast<double>(f0);
-                m_accumulator.imu_acc[2] = static_cast<double>(f1);
+                m_accumulator.imu_acc[1] = m_accSign * static_cast<double>(f0);
+                m_accumulator.imu_acc[2] = m_accSign * static_cast<double>(f1);
                 break;
             default:
                 // Additional frames (quaternion, Euler, magnetometer) are not

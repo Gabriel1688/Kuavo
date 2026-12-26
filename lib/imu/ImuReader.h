@@ -16,19 +16,32 @@
  * from the cut-over on), keeps the frames in [base_id, base_id + num_frames)
  * and unpacks two IEEE-754 float32 values per 8-byte payload.
  *
- * Device configuration as captured from the robot's IMU (test/LPMS_IG2.csv,
- * 2026-12-12): 3 frames per cycle, 0x515 0x516 0x517 in that order, 500 Hz since 2026-12-23 (250 Hz before),
- * channels Angular Velocity (3) then Linear Acceleration (3), two IEEE-754
- * float32 values per 8-byte frame:
+ * Device configuration: 3 frames per cycle, 0x515 0x516 0x517 in that order,
+ * 500 Hz since 2026-12-23 (250 Hz before), channels gyroscope (3, rad/s,
+ * bias calibrated) then accelerometer (3, g), two IEEE-754 float32 values per
+ * 8-byte frame:
  *   +0  (0x515)  gyro X   gyro Y
  *   +1  (0x516)  gyro Z   acc X
  *   +2  (0x517)  acc Y    acc Z
- * The acceleration is the device's linear (gravity-compensated) output; the
- * capture carries no gravity component. Values are passed on as transmitted.
- * Further frames, if the device is ever configured to send them, are counted
- * toward the cycle but not copied into ImuStageData.
+ * Until 2026-12-26 the acceleration channel was the device's linear
+ * (gravity-compensated) output (test/LPMS_IG2.csv, 2026-12-12), which the
+ * controller cannot initialise from. It is now the calibrated accelerometer.
+ * Bench test 2026-12-26 (robot hanging, nose lifted 90 degrees): the gyro is
+ * right-handed body rates in rad/s and needs no change; the accelerometer
+ * reports the gravity direction in the body frame, the negative of specific
+ * force on all three axes (z = -1.0 g upright, x went to -1.0 g nose up).
+ * The reader negates the three acceleration values when
+ * imu.acc_convention is gravity_vector (the default) so that the staged
+ * imu_acc is specific force in g, +1 on z when upright, as the MuJoCo
+ * simulator publishes and the controller's orientation init expects. This is
+ * a device convention, not a mounting flip: the mounting pose (tech_debt
+ * 7c.1) is a separate, still unmeasured transform that applies to both
+ * sensors. Gyro values are passed on as transmitted. Further frames, if the
+ * device is ever configured to send them, are counted toward the cycle but
+ * not copied into ImuStageData.
  *
- * config/config.yaml, imu: base_id, num_frames, rate_hz, transport, interface.
+ * config/config.yaml, imu: base_id, num_frames, rate_hz, transport, interface,
+ * acc_convention.
  *
  * After the last frame of a cycle the aggregated ImuStageData is published to
  * a lock-free SourceDoubleBuffer, stamped with the kernel receive time of that
@@ -69,6 +82,7 @@ private:
     uint32_t m_baseId{0x515};
     int m_numFrames{3};
     double m_rateHz{500.0};
+    double m_accSign{-1.0};   // -1: device reports the gravity direction (gravity_vector); +1: specific_force
     std::unique_ptr<CanTransport> m_transport;
 
     // Thread

@@ -69,6 +69,11 @@ public:
         int baseId = 0x515;              // first CAN ID of the sequence
         int numFrames = 3;               // frames per measurement cycle
         double rateHz = 500.0;           // measurement cycle rate (LPMS-IG1 at 500 Hz, alone on can1)
+        // Sign convention of the device's acceleration channels. "gravity_vector": the device reports
+        // the gravity direction in the body frame (LPMS-IG1 calibrated accelerometer, z = -1 g when
+        // upright, bench 2026-12-26) and the reader negates it; "specific_force": passed on unchanged.
+        // Staged imu_acc is always specific force in g, +1 on z when upright.
+        std::string accConvention = "gravity_vector";
     };
 
     // --- Motor / Leg ----------------------------------------------------------
