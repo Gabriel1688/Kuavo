@@ -638,6 +638,42 @@ frame time at 1 Mbit/s; it is not part of any unit. Remove it with
 
 `sudo systemctl stop vcan-interfaces` deletes the devices again.
 
+### 7.3 Rehearsal without root: UDP transport and a stand-in broker
+
+A box with no `sudo` (the robot VM used for the simulator runs) has neither
+vcan devices nor Mosquitto. The same rehearsal runs over the UDP transport,
+which needs nothing but loopback sockets:
+
+```bash
+# a copy of config/ with both transports set to udp (the Robot reads ../config/config.yaml)
+mkdir -p ~/rehearsal/run && cp -r config ~/rehearsal/config
+sed -i 's/^  transport: socketcan/  transport: udp/' ~/rehearsal/config/config.yaml   # can: and imu:
+tools/mqtt_stub_broker.py &                                   # stand-in for Mosquitto on 1883
+build/tools/DamiaoSimulator -ids 1,2,3,4,5,6,7,8,9,10 -local 8886 -remote 8887 &   # one bus (udp ports of server_id 0)
+build/tools/ImuSimulator -freq 250 -base_id 0x515 -local 8891 -remote 8890 &
+(cd ~/rehearsal/run && ../../work/Kuavo/build/Kuavo) &        # from a directory whose ../config is the copy
+tools/simDS.sh                                                # enables both legs; falls back to a Python publisher
+# the controller side: the real service, or the test producer from the controller repository
+(cd ../IJRR_WBLC_DracoBip && build/shm_test_producer --freq 400 --dur 50 --kp 0 --kd 0 --tau 0)
+```
+
+Expected in the Robot log, in this order: `holding MIT dispatch until every
+motor's PMAX/VMAX/TMAX are read back`, about 2 to 3 s later `MIT mapping of
+every motor read back and verified; dispatch allowed` for each leg, and after
+the first full sweep (about 15 s) one `identity:` line per motor ending in
+`mapping OK`. The producer's shutdown ends the run with `reason=3 (SHM
+lifecycle not RUNNING)`, which is the normal stop path. With the simulator
+started as `-tmax 18` the legs instead log `reason=9 (MIT mapping registers
+differ from the host's encoding table)` about 2 s after the enable, every
+identity line ends in `mapping MISMATCH`, and the bus carries only the register
+reads and the disable frames (no MIT dispatch). Run on the robot VM on
+2026-12-26 with both outcomes as described (Controller_Bip tech_debt 5.4).
+
+A register reply lost in the first pass shows as `?` in that motor's identity
+line (the line is logged once; later passes fill the value but do not log
+again); the mapping verdict needs only the three range registers. The UDP
+path has no CAN timing at all, so it says nothing about bus load.
+
 ## 8. SPI0 DMA on Raspberry Pi 4B
 
 How SPI DMA works on the Pi 4B, how to enable the SPI controller so DMA is available, and how to verify it. Written against Raspberry Pi OS Bookworm on the Kuavo controller Pi (hostname `Kuavo`), December 2026.
