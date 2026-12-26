@@ -61,7 +61,8 @@ public:
         HEARTBEAT_STALE,
         EMERGENCY_STOP_ACTIVE,
         CMD_WRITE_IDX_INVALID,
-        CAN_BUS_OFF
+        CAN_BUS_OFF,
+        COMMAND_NOT_FINITE
     };
 
     /**

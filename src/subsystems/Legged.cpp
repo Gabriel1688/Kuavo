@@ -10,6 +10,7 @@
 #include "robot/RobotBase.h"
 #include "spdlog/sinks/rotating_file_sink.h"// For size-based rotation
 #include "spdlog/spdlog.h"
+#include <cmath>
 #include <cstdio>
 #include <unistd.h>
 //TODO:: how to get the contact state from the gamepad?
@@ -233,6 +234,17 @@ void Legged::controllerPeriodic() {
             // Controllers write 1 (boolean true) for enabled, 0 for disabled.
             if (!cmd.enabled[j]) {
                 continue;
+            }
+            // A non-finite value would pass the driver's clamp (comparisons are false for NaN) and be cast to
+            // an integer field, undefined behaviour reaching the motor (Controller_Bip tech_debt 2.1). The
+            // controller latches its own stop on such a command; this is the last gate before the bus: treat
+            // it as a fault, disable this leg's motors once and dispatch nothing more this tick.
+            if (!std::isfinite(cmd.jpos_cmd[j]) || !std::isfinite(cmd.jvel_cmd[j]) || !std::isfinite(cmd.jtorque_cmd[j]) ||
+                !std::isfinite(cmd.kp[j]) || !std::isfinite(cmd.kd[j])) {
+                SPDLOG_ERROR("[{}] controllerPeriodic: non-finite command on joint {} (q {}, dq {}, tau {}, kp {}, kd {}), disabling motors.",
+                             getName(), j, cmd.jpos_cmd[j], cmd.jvel_cmd[j], cmd.jtorque_cmd[j], cmd.kp[j], cmd.kd[j]);
+                disableAllMotorsOnce(COMMAND_NOT_FINITE);
+                break;
             }
             // 4.5: Extract per-joint command
             // 4.7: Construct MITParam and call setMitControl
@@ -467,6 +479,8 @@ static const char* disableReasonString(int reason) {
             return "producer heartbeat stale";
         case Legged::EMERGENCY_STOP_ACTIVE:
             return "emergency_stop active";
+        case Legged::COMMAND_NOT_FINITE:
+            return "non-finite command value";
         case Legged::CMD_WRITE_IDX_INVALID:
             return "invalid cmd_write_idx";
         case Legged::CAN_BUS_OFF:
