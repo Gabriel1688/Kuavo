@@ -204,13 +204,21 @@ void Robot::robotPeriodic() {
         auto lifecycle = static_cast<mercury::ShmLifecycle>(
             m_shm->lifecycle_state.load(std::memory_order_acquire));
         uint64_t heartbeat = m_shm->controller_heartbeat_ns.load(std::memory_order_acquire);
+        // The controller stamps its heartbeat with its own CLOCK_MONOTONIC read and
+        // writes it every tick, so a heartbeat taken after our now_ns is normal
+        // (age 0), not a loss. Until 2026-12-24 "heartbeat > now_ns" counted as
+        // lost, which detached the segment and disabled the legs about once a
+        // minute on the Pi.
+        const uint64_t hb_age_ns = (heartbeat != 0 && heartbeat <= now_ns) ? (now_ns - heartbeat) : 0;
+        const bool lost_magic = magic != mercury::SHM_MAGIC;
+        const bool lost_version = m_shm->version != mercury::SHM_VERSION;
+        const bool lost_lifecycle = lifecycle != mercury::ShmLifecycle::RUNNING;
+        const bool lost_heartbeat = heartbeat == 0 || hb_age_ns > mercury::HEARTBEAT_STALE_NS;
 
-        if (magic != mercury::SHM_MAGIC ||
-            m_shm->version != mercury::SHM_VERSION ||
-            lifecycle != mercury::ShmLifecycle::RUNNING ||
-            heartbeat == 0 || heartbeat > now_ns ||
-            (now_ns - heartbeat) > mercury::HEARTBEAT_STALE_NS) {
-            SPDLOG_ERROR("Producer SHM lost — detaching and disabling subsystems");
+        if (lost_magic || lost_version || lost_lifecycle || lost_heartbeat) {
+            SPDLOG_ERROR("Producer SHM lost (magic {} version {} lifecycle {} heartbeat age {} ms) — detaching and disabling subsystems",
+                         lost_magic ? "bad" : "ok", lost_version ? "mismatch" : "ok",
+                         lost_lifecycle ? "not running" : "ok", hb_age_ns / 1000000ULL);
             leftLeg.setEnable(false);
             rightLeg.setEnable(false);
             detachSharedMemory();
@@ -325,6 +333,10 @@ void Robot::robotPeriodic() {
             }
         }
     }
+    // The 10 Hz round-robin query of RID 21 alone that stood here and in Legged::robotPeriodic until
+    // 2026-12-24 read a value nobody consumed and put a 0x7FF frame on the bus about three times a
+    // second per motor. This sweep issues one frame per 100 ms across all motors; each query still
+    // takes that motor's transaction mutex once (a 114 us wait against the RT dispatch was seen).
 
     // D4 Task 7: Subsystem periodic dispatch (lightweight)
     SubsystemBase::runAllRobotPeriodic();
@@ -456,7 +468,7 @@ void Robot::detachSharedMemory() {
     leftLeg.setEnable(false);
     rightLeg.setEnable(false);
     m_legTick.stop();  // joins: no step runs after this line
-    m_legTick.setTickEpilogue(nullptr);  // the epilogue holds the segment pointer
+    m_legTick.setFrameHook(nullptr);  // the hook holds the segment pointer
 
     // 3. Clear subsystem SHM pointers (threads are stopped, no races).
     leftLeg.setShmPointers(nullptr, nullptr);
@@ -485,7 +497,8 @@ void Robot::attachSharedMemory() {
     // enable (Legged::onRateCheck). The tick, staging and heartbeat observation
     // continue so the mismatch is visible.
     m_legTick.checkRate(m_shm->control_freq_hz, "controller");
-    // leg-tick-controller-sync D1, D3, D7: after both legs stepped, publish the
+    // leg-tick-controller-sync D1, D3, D7: once both legs have published their
+    // frames and before either dispatches its command frames, publish the
     // tick: grid point, wake time, counter (the futex word), then the wake.
     // The controller waits on the counter with tick_wait; a controller that
     // only polls still sees the counter move. control.wake_controller false
@@ -493,7 +506,7 @@ void Robot::attachSharedMemory() {
     {
         mercury::SharedMemoryLayout* shm = m_shm;
         const bool wake = Config::instance().control().wakeController;
-        m_legTick.setTickEpilogue([shm, wake](uint64_t gridNs) {
+        m_legTick.setFrameHook([shm, wake](uint64_t gridNs) {
             shm->leg_tick_ns.store(gridNs, std::memory_order_relaxed);
             shm->leg_wake_ns.store(mercury::get_monotonic_ns(), std::memory_order_relaxed);
             shm->leg_tick_seq.fetch_add(1, std::memory_order_release);

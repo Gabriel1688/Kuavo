@@ -39,6 +39,7 @@ bool ControlTick::checkRate(uint32_t peerHz, const char *peerName) {
 void ControlTick::start() {
     if (running()) return;
     m_durationsUs = std::vector<std::atomic<uint32_t>>(m_members.size());
+    m_stepped.assign(m_members.size(), 0);
     {
         std::lock_guard<std::mutex> lock(m_statsMutex);
         m_stats = Stats{};
@@ -131,17 +132,28 @@ void ControlTick::run() {
             }
         }
 
+        // Publish phase: every member validates, reads its command, samples and
+        // publishes its frame.
         for (size_t i = 0; i < m_members.size(); i++) {
             m_members[i]->tickDrainMessages();
             const uint64_t s0 = nowNs();
-            m_members[i]->tickStep(grid);
+            m_stepped[i] = m_members[i]->tickStep(grid) ? 1 : 0;
             m_durationsUs[i].store(static_cast<uint32_t>((nowNs() - s0) / 1000ULL), std::memory_order_relaxed);
         }
 
-        // D3 (leg-tick-controller-sync): the epilogue runs after the last
-        // member stepped, before the overrun check. The robot signals the
-        // controller from here.
-        if (m_epilogue) m_epilogue(grid);
+        // D3 (leg-tick-controller-sync, revised 2026-12-24): the frame hook runs
+        // once every member has published and before any member dispatches, so
+        // the controller wakes on the frame and not after the bus work. The
+        // robot signals the controller from here.
+        if (m_frameHook) m_frameHook(grid);
+
+        // Dispatch phase: the bus work, after the controller has been woken.
+        for (size_t i = 0; i < m_members.size(); i++) {
+            if (!m_stepped[i]) continue;
+            const uint64_t s1 = nowNs();
+            m_members[i]->tickDispatch();
+            m_durationsUs[i].fetch_add(static_cast<uint32_t>((nowNs() - s1) / 1000ULL), std::memory_order_relaxed);
+        }
 
         // D11: a slot already missed is skipped, never run back to back; the
         // re-base snaps to the next grid point after the late finish.

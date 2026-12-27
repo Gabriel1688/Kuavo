@@ -188,7 +188,7 @@ static bool test_6_4(const char* producer_path) {
     uint64_t hb_before = shm->controller_heartbeat_ns.load(std::memory_order_acquire);
     ASSERT_TRUE(hb_before > 0, "heartbeat is non-zero");
 
-    // 3b. Layout v8: play the robot's tick epilogue three times (grid time, wake
+    // 3b. Layout v8: play the robot's tick frame hook three times (grid time, wake
     //     time, counter, wake) and check that the producer's next command carries
     //     the counter as its frame tag. The bench producer publishes its first
     //     command 2 s after creating the segment, so wait for the loop first.

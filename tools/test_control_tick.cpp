@@ -18,13 +18,15 @@
  *   6. grid alignment: every scheduled wake handed to the members is a whole
  *      multiple of the period on CLOCK_MONOTONIC, for two ticks started at
  *      different moments (leg-tick-controller-sync D2)
- *   7. the tick epilogue runs once per tick, after the last member stepped,
- *      with the tick's grid time (leg-tick-controller-sync D3)
+ *   7. the frame hook runs once per tick, after the last member's publish
+ *      phase and before the first member's dispatch phase, with the tick's
+ *      grid time (leg-tick-controller-sync D3, revised 2026-12-24)
  * Exit code 0 on success, 1 on any failed check.
  */
 #include "common/Config.h"
 #include "robot/ControlTick.h"
 #include "robot/ControlledSubsystemBase.h"
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -61,21 +63,26 @@ public:
             m_sleepOnceUs = 0;
         }
     }
+    void controllerDispatch() override {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_dispatchOrders.push_back(g_order.fetch_add(1));
+    }
     void onMessage(std::shared_ptr<MESSAGE>, TCallback) override {}
     void onMotorBusFault() override { m_faults++; }
 
     std::vector<uint64_t> starts() { std::lock_guard<std::mutex> l(m_mutex); return m_starts; }
     std::vector<uint64_t> orders() { std::lock_guard<std::mutex> l(m_mutex); return m_orders; }
+    std::vector<uint64_t> dispatchOrders() { std::lock_guard<std::mutex> l(m_mutex); return m_dispatchOrders; }
     std::vector<uint64_t> tickStarts() { std::lock_guard<std::mutex> l(m_mutex); return m_tickStarts; }
     size_t count() { std::lock_guard<std::mutex> l(m_mutex); return m_starts.size(); }
-    void clear() { std::lock_guard<std::mutex> l(m_mutex); m_starts.clear(); m_orders.clear(); m_tickStarts.clear(); }
+    void clear() { std::lock_guard<std::mutex> l(m_mutex); m_starts.clear(); m_orders.clear(); m_tickStarts.clear(); m_dispatchOrders.clear(); }
     void sleepOnce(int us) { m_sleepOnceUs = us; }
     int faults() const { return m_faults.load(); }
 
 private:
     std::string m_name;
     std::mutex m_mutex;
-    std::vector<uint64_t> m_starts, m_orders, m_tickStarts;
+    std::vector<uint64_t> m_starts, m_orders, m_tickStarts, m_dispatchOrders;
     std::atomic<int> m_sleepOnceUs{0};
     std::atomic<int> m_faults{0};
 };
@@ -236,15 +243,15 @@ int main(int argc, char **argv) {
         check(repeats == 0, "no grid point was stepped twice");
     }
 
-    // 7. epilogue once per tick, after the last member
-    printf("7. tick epilogue\n");
+    // 7. frame hook once per tick, after the last publish and before the first dispatch
+    printf("7. frame hook between the publish and dispatch phases\n");
     {
         ControlTick tick("legs-test", period);
         Member a("a"), b("b");
         a.attachTo(tick); b.attachTo(tick);
         std::mutex em;
         std::vector<uint64_t> epGrid, epOrder;
-        tick.setTickEpilogue([&](uint64_t gridNs) {
+        tick.setFrameHook([&](uint64_t gridNs) {
             std::lock_guard<std::mutex> l(em);
             epGrid.push_back(gridNs);
             epOrder.push_back(g_order.fetch_add(1));
@@ -252,20 +259,23 @@ int main(int argc, char **argv) {
         tick.start();
         usleep(500 * 1000);
         tick.stop();
-        auto bo = b.orders(), bt = b.tickStarts();
+        auto bo = b.orders(), bt = b.tickStarts(), ad = a.dispatchOrders(), bd = b.dispatchOrders();
         std::lock_guard<std::mutex> l(em);
-        const size_t n = std::min(epOrder.size(), bo.size());
-        bool afterLast = true, sameGrid = true, onGrid = true;
+        const size_t n = std::min({epOrder.size(), bo.size(), ad.size(), bd.size()});
+        bool afterLast = true, sameGrid = true, onGrid = true, beforeDispatch = true;
         for (size_t i = 0; i < n; i++) {
-            afterLast = afterLast && (epOrder[i] == bo[i] + 1);   // right after the last member's step
+            afterLast = afterLast && (epOrder[i] == bo[i] + 1);   // right after the last member's publish phase
             sameGrid = sameGrid && (epGrid[i] == bt[i]);           // the grid time the members saw
             onGrid = onGrid && (epGrid[i] % period == 0);
+            // then a dispatches, then b: the whole dispatch phase follows the hook
+            beforeDispatch = beforeDispatch && (ad[i] == epOrder[i] + 1) && (bd[i] == epOrder[i] + 2);
         }
-        printf("     ticks=%lu epilogues=%zu member_b_steps=%zu\n", tick.stats().ticks, epGrid.size(), bo.size());
-        check(epGrid.size() == tick.stats().ticks, "epilogue ran exactly once per tick");
-        check(epGrid.size() == bo.size(), "one epilogue per step of the last member");
-        check(afterLast, "the epilogue ran immediately after the last member in every tick");
-        check(sameGrid && onGrid, "the epilogue received the tick's grid time");
+        printf("     ticks=%lu hooks=%zu member_b_steps=%zu dispatches a=%zu b=%zu\n", tick.stats().ticks, epGrid.size(), bo.size(), ad.size(), bd.size());
+        check(epGrid.size() == tick.stats().ticks, "frame hook ran exactly once per tick");
+        check(epGrid.size() == bo.size() && ad.size() == bo.size() && bd.size() == bo.size(), "one hook and one dispatch per member per tick");
+        check(afterLast, "the hook ran immediately after the last member's publish phase in every tick");
+        check(beforeDispatch, "every member's dispatch phase ran after the hook, in member order");
+        check(sameGrid && onGrid, "the hook received the tick's grid time");
     }
 
     printf("%s (%d failure%s)\n", g_failures == 0 ? "ALL PASSED" : "FAILED", g_failures, g_failures == 1 ? "" : "s");

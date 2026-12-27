@@ -5,6 +5,7 @@
 #include "common/TrajectoryConfig.h"
 
 #include "robot/ControlledSubsystemBase.h"
+#include <mercury_shm.h>
 #include "string"
 #include <atomic>
 #include <chrono>
@@ -200,6 +201,8 @@ public:
     void teleopPeriodic() override;
 
     void controllerPeriodic() override;
+    /** Dispatch phase: the MIT frames for the command controllerPeriodic() read this tick. */
+    void controllerDispatch() override;
     /** ControlTick found the motor bus off: disable this leg once (operator re-enables). */
     void onMotorBusFault() override;
     /** ControlTick compared control.leg_hz with the controller's rate: a mismatch refuses enable. */
@@ -287,6 +290,12 @@ private:
     std::atomic<bool> m_rateRefusalLogged{false};
     uint32_t m_rateTickHz = 0;
     uint32_t m_ratePeerHz = 0;
+    // Step state carried from controllerPeriodic() (publish phase) to
+    // controllerDispatch() (dispatch phase) within one tick; tick thread only.
+    mercury::Command m_pendingCmd{};
+    bool m_pendingDispatch = false;       // the command read this tick is fresh and the leg is enabled
+    uint64_t m_stepStartNs = 0;           // start of this tick's controllerPeriodic()
+
     // Timing state
     uint64_t m_lastControllerStartNs = 0;
     uint32_t m_lastStepDurationUs = 0;    // whole step of the previous tick, published in this tick's block

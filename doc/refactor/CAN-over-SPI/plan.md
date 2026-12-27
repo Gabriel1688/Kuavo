@@ -144,7 +144,7 @@ points of `CLOCK_MONOTONIC` (whole multiples of the 2.5 ms period) and
 re-bases to the next grid point after an overrun, so its phase comes from the
 clock, not from start order. Each leg samples and publishes its staging block
 before it reads and dispatches the command. After both legs published, an
-epilogue installed by `Robot` writes the grid time and the wake time into the
+frame hook installed by `Robot` (after both legs publish, before either dispatches) writes the grid time and the wake time into the
 shared-memory header, increments the header's tick counter and wakes the
 controller, which waits on that counter with a futex and an absolute deadline
 on the same grid plus a fixed offset. Layout v8 adds to the header
